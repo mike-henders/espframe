@@ -1,0 +1,98 @@
+# =============================================================================
+# CHRISTMAS OVERLAY (demo build only) - garland and holly over the slideshow
+# =============================================================================
+# Transparent PNGs from assets/christmas/make_overlay.py drawn on the slideshow
+# page above the photo (and portrait pair) but below the clock and captions,
+# so text stays readable and touches pass through to the photo.
+#
+# The widgets are declared on LVGL's top layer (the only place a package can
+# add widgets without restating slideshow_page) and moved onto slideshow_page
+# at boot, at child index 2: after slideshow_img (0) and
+# portrait_pair_container (1), before the clock and info overlays.
+#
+# "Christmas Decorations" switch in the web UI turns them on and off (saved).
+# =============================================================================
+
+image:
+  # Paths are relative to the build config in builds/.
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/garland_top.png
+    id: xmas_garland_img
+    type: RGB565
+    transparency: alpha_channel
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_bottom_left.png
+    id: xmas_corner_bl_img
+    type: RGB565
+    transparency: alpha_channel
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_bottom_right.png
+    id: xmas_corner_br_img
+    type: RGB565
+    transparency: alpha_channel
+
+lvgl:
+  top_layer:
+    widgets:
+      - image:
+          id: xmas_garland
+          src: xmas_garland_img
+          align: TOP_MID
+          clickable: false
+      - image:
+          id: xmas_corner_bl
+          src: xmas_corner_bl_img
+          align: BOTTOM_LEFT
+          clickable: false
+      - image:
+          id: xmas_corner_br
+          src: xmas_corner_br_img
+          align: BOTTOM_RIGHT
+          clickable: false
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            lv_obj_t *page = id(slideshow_page)->obj;
+            lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_bl),
+                                 (lv_obj_t *) id(xmas_corner_br)};
+            for (int i = 0; i < 3; i++) {
+              lv_obj_set_parent(items[i], page);
+              lv_obj_move_to_index(items[i], 2 + i);
+            }
+            ESP_LOGI("xmas", "Christmas overlay on slideshow_page (children %u)",
+                     (unsigned) lv_obj_get_child_count(page));
+        - script.execute:
+            id: xmas_apply
+            show: !lambda 'return id(xmas_decorations).state;'
+
+# Show/hide all three. Null-safe: the switch restores its state during setup,
+# possibly before LVGL has created the widgets; on_boot applies it again.
+script:
+  - id: xmas_apply
+    parameters:
+      show: bool
+    then:
+      - lambda: |-
+          lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_bl),
+                               (lv_obj_t *) id(xmas_corner_br)};
+          for (auto *o : items) {
+            if (o == nullptr) continue;
+            if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+          }
+
+switch:
+  - platform: template
+    id: xmas_decorations
+    name: "Christmas Decorations"
+    icon: mdi:pine-tree
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    turn_on_action:
+      - script.execute:
+          id: xmas_apply
+          show: true
+    turn_off_action:
+      - script.execute:
+          id: xmas_apply
+          show: false

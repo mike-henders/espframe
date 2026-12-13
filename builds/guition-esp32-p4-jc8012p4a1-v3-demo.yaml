@@ -3,6 +3,8 @@
 # =============================================================================
 # - sdtest: one-shot microSD probe 20 s after boot (mount, card info, root
 #   listing; reads only). See components/sdtest/.
+# - Christmas overlay: garland and holly over the slideshow, with a
+#   "Christmas Decorations" switch. See device/christmas_overlay.yaml.
 #
 # Build/flash: scripts/firmware.sh esphome run --no-logs \
 #   builds/guition-esp32-p4-jc8012p4a1-v3-demo.yaml --device <port or IP>
@@ -10,6 +12,7 @@
 
 packages:
   base: !include guition-esp32-p4-jc8012p4a1-v3.factory.yaml
+  christmas: !include ../devices/guition-esp32-p4-jc8012p4a1/device/christmas_overlay.yaml
 
 external_components:
   - source:
