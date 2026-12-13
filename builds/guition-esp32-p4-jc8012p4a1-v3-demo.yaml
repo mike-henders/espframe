@@ -47,33 +47,53 @@ sensor:
     name: "Photo Cache Files"
     icon: mdi:image-multiple
     accuracy_decimals: 0
-    update_interval: 15s
+    update_interval: 5s
     lambda: 'return id(photo_cache).files();'
   - platform: template
     name: "Photo Cache Used"
     icon: mdi:sd
     unit_of_measurement: MB
     accuracy_decimals: 1
-    update_interval: 15s
+    update_interval: 5s
     lambda: 'return id(photo_cache).used_mb();'
   - platform: template
     name: "Photo Cache Hits"
     icon: mdi:check-circle
     accuracy_decimals: 0
-    update_interval: 15s
+    update_interval: 5s
     lambda: 'return id(photo_cache).hits();'
   - platform: template
     name: "Photo Cache Misses"
     icon: mdi:download
     accuracy_decimals: 0
-    update_interval: 15s
+    update_interval: 5s
     lambda: 'return id(photo_cache).misses();'
   - platform: template
     name: "Photo Cache Evictions"
     icon: mdi:delete-clock
     accuracy_decimals: 0
-    update_interval: 15s
+    update_interval: 5s
     lambda: 'return id(photo_cache).evictions();'
+
+text_sensor:
+  - platform: template
+    name: "Photo Cache Status"
+    icon: mdi:sd
+    update_interval: 5s
+    lambda: 'return id(photo_cache).status();'
+  # For scripts/test_photo_cache.sh: cache keys (FNV-1a 64 of the URL from /api/).
+  - platform: template
+    name: "Photo Cache Last Hit"
+    icon: mdi:key
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: 'return id(photo_cache).last_hit_hex();'
+  - platform: template
+    name: "Photo Cache Newest"
+    icon: mdi:key
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: 'return id(photo_cache).newest_hex(8);'
 
 esphome:
   on_boot:

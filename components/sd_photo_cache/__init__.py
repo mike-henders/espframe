@@ -19,6 +19,8 @@ from esphome.const import CONF_ID
 DEPENDENCIES = ["esp32", "wifi", "remote_image"]
 
 CONF_MAX_SIZE = "max_size"
+# Test builds only: behave as if the slot is empty (mount fails with a timeout).
+CONF_SIMULATE_NO_CARD = "simulate_no_card"
 
 sd_photo_cache_ns = cg.esphome_ns.namespace("sd_photo_cache")
 SdPhotoCache = sd_photo_cache_ns.class_("SdPhotoCache", cg.Component)
@@ -36,6 +38,7 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(SdPhotoCache),
             cv.Optional(CONF_MAX_SIZE, default="4GB"): lambda v: _parse_size(cv.string(v)),
+            cv.Optional(CONF_SIMULATE_NO_CARD, default=False): cv.boolean,
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _require_storage,
@@ -62,4 +65,6 @@ async def to_code(config):
     add_idf_sdkconfig_option("CONFIG_FATFS_LFN_HEAP", True)
     var = cg.new_Pvariable(config[CONF_ID])
     cg.add(var.set_max_size(config[CONF_MAX_SIZE]))
+    if config[CONF_SIMULATE_NO_CARD]:
+        cg.add_define("SD_PHOTO_CACHE_SIMULATE_NO_CARD")
     await cg.register_component(var, config)

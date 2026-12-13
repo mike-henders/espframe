@@ -1,13 +1,15 @@
 #include "sd_photo_cache.h"
 
+#include <string>
+
 #include "esphome/components/wifi/wifi_component.h"
+#include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 #include <dirent.h>
 #include <sys/stat.h>
 #include <utime.h>
-#include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cstring>
@@ -93,7 +95,12 @@ bool SdPhotoCache::mount_() {
   mount_config.allocation_unit_size = 16 * 1024;
 
   sdmmc_card_t *card = nullptr;
+#ifdef SD_PHOTO_CACHE_SIMULATE_NO_CARD
+  // Test builds only: fail as an empty slot does (no response to CMD0/CMD8).
+  err = ESP_ERR_TIMEOUT;
+#else
   err = esp_vfs_fat_sdmmc_mount(MOUNT, &host, &slot, &mount_config, &card);
+#endif
   if (err != ESP_OK) {
     ESP_LOGW(TAG, "SD mount attempt %u failed: %s", this->attempts_, esp_err_to_name(err));
     sd_pwr_ctrl_del_on_chip_ldo(pwr);
@@ -159,24 +166,31 @@ void SdPhotoCache::scan_() {
   }
   std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return a.mtime < b.mtime; });
   this->index_.clear();
-  this->total_bytes_ = 0;
-  for (auto &f : found) {
-    this->index_[f.key] = Entry{f.size, ++this->seq_};
-    this->total_bytes_ += f.size;
-  }
+  for (auto &f : found) this->index_.load(f.key, f.size);
   ESP_LOGI(TAG, "Cache index: %u files, %.1f MB in %" PRIu32 " ms (removed %d stale temp files); limit %" PRIu64 " MB",
-           (unsigned) this->index_.size(), this->used_mb(), millis() - t0, stale, this->max_size_ >> 20);
+           (unsigned) this->index_.count(), this->used_mb(), millis() - t0, stale, this->max_size_ >> 20);
 }
 
-uint64_t SdPhotoCache::key_for_(const std::string &url) {
-  size_t start = url.find("/api/");
-  if (start == std::string::npos) start = 0;
-  uint64_t h = 0xcbf29ce484222325ULL;
-  for (size_t i = start; i < url.size(); i++) {
-    h ^= (uint8_t) url[i];
-    h *= 0x100000001b3ULL;
+std::string SdPhotoCache::hex_(uint64_t key) {
+  char buf[17];
+  snprintf(buf, sizeof(buf), "%016" PRIx64, key);
+  return buf;
+}
+
+std::string SdPhotoCache::status() const {
+  if (this->mounted_) return "Ready";
+  if (this->attempts_ >= MAX_ATTEMPTS) return "No card (network only)";
+  if (this->attempts_ == 0) return "Waiting for Wi-Fi";
+  return "Mounting (attempt " + std::to_string(this->attempts_ + 1) + ")";
+}
+
+std::string SdPhotoCache::newest_hex(size_t n) const {
+  std::string out;
+  for (uint64_t key : this->index_.newest(n)) {
+    if (!out.empty()) out += ',';
+    out += hex_(key);
   }
-  return h;
+  return out;
 }
 
 std::string SdPhotoCache::path_for_(uint64_t key) const {
@@ -187,9 +201,8 @@ std::string SdPhotoCache::path_for_(uint64_t key) const {
 
 FILE *SdPhotoCache::open_cached(const std::string &url, size_t *size) {
   if (!this->mounted_) return nullptr;
-  uint64_t key = key_for_(url);
-  auto it = this->index_.find(key);
-  if (it == this->index_.end()) {
+  uint64_t key = photo_cache_key(url);
+  if (!this->index_.contains(key)) {
     this->misses_++;
     return nullptr;
   }
@@ -200,11 +213,12 @@ FILE *SdPhotoCache::open_cached(const std::string &url, size_t *size) {
     this->misses_++;
     return nullptr;
   }
-  it->second.seq = ++this->seq_;
+  this->index_.touch(key);
   utime(path.c_str(), nullptr);  // persist "last shown" for the next boot's scan
   this->hits_++;
-  *size = it->second.size;
-  ESP_LOGD(TAG, "Hit %016" PRIx64 " (%u bytes)", key, (unsigned) it->second.size);
+  this->last_hit_ = key;
+  *size = this->index_.size_of(key);
+  ESP_LOGD(TAG, "Hit %016" PRIx64 " (%u bytes)", key, (unsigned) *size);
   return f;
 }
 
@@ -228,7 +242,7 @@ void SdPhotoCache::end_store(const std::string &url, FILE *file, const std::stri
     remove(tmp_path.c_str());
     return;
   }
-  uint64_t key = key_for_(url);
+  uint64_t key = photo_cache_key(url);
   std::string final_path = this->path_for_(key);
   char dir[48];
   snprintf(dir, sizeof(dir), "%s/%02x", ROOT, (unsigned) (key >> 56));
@@ -238,33 +252,25 @@ void SdPhotoCache::end_store(const std::string &url, FILE *file, const std::stri
     return;
   }
   // Another image slot may have stored the same photo meanwhile; replace it.
-  auto it = this->index_.find(key);
-  if (it != this->index_.end()) {
-    this->total_bytes_ -= it->second.size;
-    this->index_.erase(it);
-  }
+  this->index_.erase(key);
   remove(final_path.c_str());  // FAT rename fails if the target exists
   if (rename(tmp_path.c_str(), final_path.c_str()) != 0) {
     ESP_LOGW(TAG, "Rename to %s failed (errno %d)", final_path.c_str(), errno);
     remove(tmp_path.c_str());
     return;
   }
-  this->index_[key] = Entry{(uint32_t) bytes, ++this->seq_};
-  this->total_bytes_ += bytes;
+  this->index_.put(key, (uint32_t) bytes);
   this->stores_++;
   ESP_LOGI(TAG, "Stored %016" PRIx64 " (%u bytes); cache %u files, %.1f MB", key, (unsigned) bytes,
-           (unsigned) this->index_.size(), this->used_mb());
+           (unsigned) this->index_.count(), this->used_mb());
   this->evict_();
 }
 
-void SdPhotoCache::invalidate(const std::string &url) { this->remove_entry_(key_for_(url), "failed to decode"); }
+void SdPhotoCache::invalidate(const std::string &url) { this->remove_entry_(photo_cache_key(url), "failed to decode"); }
 
 void SdPhotoCache::remove_entry_(uint64_t key, const char *why) {
-  auto it = this->index_.find(key);
-  if (it == this->index_.end()) return;
+  if (!this->index_.erase(key)) return;
   remove(this->path_for_(key).c_str());
-  this->total_bytes_ -= it->second.size;
-  this->index_.erase(it);
   ESP_LOGW(TAG, "Removed %016" PRIx64 " (%s)", key, why);
 }
 
@@ -272,32 +278,19 @@ void SdPhotoCache::evict_() {
   uint64_t free_bytes = UINT64_MAX;
   uint64_t total = 0, free_b = 0;
   if (esp_vfs_fat_info(MOUNT, &total, &free_b) == ESP_OK) free_bytes = free_b;
-  bool over_size = this->total_bytes_ > this->max_size_;
-  bool low_space = free_bytes < MIN_FREE_BYTES;
-  if (!over_size && !low_space) return;
-
-  uint64_t target = over_size ? this->max_size_ / 10 * 9 : this->total_bytes_;
-  uint64_t need_free = low_space ? MIN_FREE_BYTES - free_bytes : 0;
+  uint64_t before = this->index_.total_bytes();
   uint32_t t0 = millis();
-  uint32_t removed = 0;
-  uint64_t freed = 0;
-  while (!this->index_.empty() && (this->total_bytes_ > target || freed < need_free)) {
-    auto oldest = std::min_element(this->index_.begin(), this->index_.end(),
-                                   [](const auto &a, const auto &b) { return a.second.seq < b.second.seq; });
-    uint64_t key = oldest->first;
-    uint32_t size = oldest->second.size;
+  std::vector<uint64_t> victims = this->index_.evict(this->max_size_, free_bytes, MIN_FREE_BYTES);
+  if (victims.empty()) return;
+  for (uint64_t key : victims) {
     remove(this->path_for_(key).c_str());
-    this->total_bytes_ -= size;
-    freed += size;
-    this->index_.erase(oldest);
-    this->evictions_++;
-    removed++;
-    ESP_LOGD(TAG, "Evicted %016" PRIx64 " (%u bytes)", key, (unsigned) size);
+    ESP_LOGD(TAG, "Evicted %016" PRIx64, key);
   }
-  ESP_LOGI(TAG, "Evicted %" PRIu32 " least recently shown files (%.1f MB) in %" PRIu32
+  this->evictions_ += victims.size();
+  ESP_LOGI(TAG, "Evicted %u least recently shown files (%.1f MB) in %" PRIu32
                 " ms; cache %u files, %.1f MB of %" PRIu64 " MB",
-           removed, freed / 1048576.0f, millis() - t0, (unsigned) this->index_.size(), this->used_mb(),
-           this->max_size_ >> 20);
+           (unsigned) victims.size(), (before - this->index_.total_bytes()) / 1048576.0f, millis() - t0,
+           (unsigned) this->index_.count(), this->used_mb(), this->max_size_ >> 20);
 }
 
 }  // namespace sd_photo_cache

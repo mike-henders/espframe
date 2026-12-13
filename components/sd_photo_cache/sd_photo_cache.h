@@ -6,7 +6,7 @@
 // and public Immich address keeps the cache). Downloads are written to
 // /sdcard/pcache/<n>.part and renamed into place only after they decoded.
 //
-// Index: in RAM, rebuilt at mount by scanning the folders (file mtime gives the
+// Index: LruIndex (lru_index.h) in RAM, rebuilt at mount by scanning the folders (file mtime gives the
 // initial "last shown" order). Each hit bumps the entry and the file's mtime.
 // Eviction: least recently shown first, from max_size down to 90% of it.
 //
@@ -16,10 +16,10 @@
 
 #include "esphome/components/remote_image/photo_cache.h"
 #include "esphome/core/component.h"
+#include "lru_index.h"
 
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 
 
 namespace esphome {
@@ -45,25 +45,25 @@ class SdPhotoCache : public Component, public remote_image::PhotoCache {
   void invalidate(const std::string &url) override;
 
   // Stats for template sensors.
-  uint32_t files() const { return this->index_.size(); }
-  float used_mb() const { return this->total_bytes_ / 1048576.0f; }
+  uint32_t files() const { return this->index_.count(); }
+  float used_mb() const { return this->index_.total_bytes() / 1048576.0f; }
   uint32_t hits() const { return this->hits_; }
   uint32_t misses() const { return this->misses_; }
   uint32_t stores() const { return this->stores_; }
   uint32_t evictions() const { return this->evictions_; }
   bool mounted() const { return this->mounted_; }
+  /** "Ready", "Waiting for Wi-Fi", "Mounting (attempt n)" or "No card (network only)". */
+  std::string status() const;
+  // Diagnostics for scripts/test_photo_cache.sh (16 hex digits per key).
+  std::string last_hit_hex() const { return this->last_hit_ ? hex_(this->last_hit_) : std::string(); }
+  std::string newest_hex(size_t n) const;
 
  protected:
-  struct Entry {
-    uint32_t size;
-    uint32_t seq;  // last-shown order; higher is more recent
-  };
-
   bool mount_();
   void scan_();
   void evict_();
   void remove_entry_(uint64_t key, const char *why);
-  static uint64_t key_for_(const std::string &url);
+  static std::string hex_(uint64_t key);
   std::string path_for_(uint64_t key) const;
 
   uint64_t max_size_{4ULL << 30};
@@ -72,9 +72,8 @@ class SdPhotoCache : public Component, public remote_image::PhotoCache {
   uint32_t next_attempt_ms_{0};
   void *card_{nullptr};  // sdmmc_card_t * (anonymous struct, so not forward-declarable)
 
-  std::unordered_map<uint64_t, Entry> index_;
-  uint64_t total_bytes_{0};
-  uint32_t seq_{0};
+  LruIndex index_;
+  uint64_t last_hit_{0};
   uint32_t tmp_counter_{0};
   uint32_t hits_{0}, misses_{0}, stores_{0}, evictions_{0};
 };
