@@ -7,6 +7,9 @@
 #include "esphome/core/helpers.h"
 
 #include "image_decoder.h"
+#include "photo_cache.h"
+
+#include <cstdio>
 
 namespace esphome {
 namespace remote_image {
@@ -176,6 +179,20 @@ class OnlineImage : public PollingComponent,
 
   void end_connection_();
   void fail_download_(const char *reason, int error_code);
+  /** End the transfer and report an error; drops a cached file that failed. */
+  void error_();
+  /** Shared tail of update() for network and cache sources: format, decoder, start loop. */
+  void start_decode_();
+  /** Copy freshly downloaded bytes into the cache temp file, if one is open. */
+  void tee_(const uint8_t *data, size_t len);
+  /** Commit (ok) or discard the cache temp file. */
+  void finish_store_(bool ok);
+
+  /** The current transfer reads a cached file instead of the network. */
+  bool from_cache_{false};
+  FILE *store_file_{nullptr};
+  std::string store_tmp_path_{};
+  size_t stored_bytes_{0};
 
   CallbackManager<void(bool)> download_finished_callback_{};
   CallbackManager<void()> download_error_callback_{};

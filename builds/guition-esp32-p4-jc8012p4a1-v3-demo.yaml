@@ -1,8 +1,10 @@
 # =============================================================================
 # DEMO BUILD (local, not for release) - v3 factory build plus experiments
 # =============================================================================
-# - sdtest: one-shot microSD probe 20 s after boot (mount, card info, root
-#   listing; reads only). See components/sdtest/.
+# - sd_photo_cache: photos load from the microSD card when cached; downloads
+#   are stored there; least recently shown are evicted past the limit. Stats
+#   and a "Photo Cache Limit" setting on the web page. See
+#   components/sd_photo_cache/.
 # - Christmas overlay: garland and holly over the slideshow, with a
 #   "Christmas Decorations" switch. See device/christmas_overlay.yaml.
 #
@@ -18,6 +20,63 @@ external_components:
   - source:
       type: local
       path: ../components
-    components: [sdtest]
+    components: [sd_photo_cache]
 
-sdtest:
+sd_photo_cache:
+  id: photo_cache
+  max_size: 4GB  # overridden at boot by the "Photo Cache Limit" number below
+
+number:
+  - platform: template
+    id: photo_cache_limit
+    name: "Photo Cache Limit"
+    icon: mdi:sd
+    unit_of_measurement: MB
+    min_value: 4
+    max_value: 16384
+    step: 1
+    initial_value: 4096
+    optimistic: true
+    restore_value: true
+    mode: box
+    on_value:
+      - lambda: 'id(photo_cache).set_max_size((uint64_t) x * 1048576ULL);'
+
+sensor:
+  - platform: template
+    name: "Photo Cache Files"
+    icon: mdi:image-multiple
+    accuracy_decimals: 0
+    update_interval: 15s
+    lambda: 'return id(photo_cache).files();'
+  - platform: template
+    name: "Photo Cache Used"
+    icon: mdi:sd
+    unit_of_measurement: MB
+    accuracy_decimals: 1
+    update_interval: 15s
+    lambda: 'return id(photo_cache).used_mb();'
+  - platform: template
+    name: "Photo Cache Hits"
+    icon: mdi:check-circle
+    accuracy_decimals: 0
+    update_interval: 15s
+    lambda: 'return id(photo_cache).hits();'
+  - platform: template
+    name: "Photo Cache Misses"
+    icon: mdi:download
+    accuracy_decimals: 0
+    update_interval: 15s
+    lambda: 'return id(photo_cache).misses();'
+  - platform: template
+    name: "Photo Cache Evictions"
+    icon: mdi:delete-clock
+    accuracy_decimals: 0
+    update_interval: 15s
+    lambda: 'return id(photo_cache).evictions();'
+
+esphome:
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: 'id(photo_cache).set_max_size((uint64_t) id(photo_cache_limit).state * 1048576ULL);'

@@ -1,6 +1,7 @@
 #pragma once
 #include "date_utils.h"
 #include "esp_random.h"
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -560,6 +561,31 @@ inline std::string pick_immich_timeline_asset_id_from_candidates(
 #ifdef USE_JSON
 #include "esphome/components/json/json_util.h"
 
+// Preview URL for an asset. When Immich sends the asset's thumbhash, it is
+// added as the "c" cache key (the same parameter Immich's web client uses), so
+// the URL changes whenever the preview is regenerated (edit, rotate) and an
+// on-device photo cache keyed by URL downloads the new version.
+inline std::string immich_preview_url(const std::string &base_url, const std::string &asset_id, JsonObject asset) {
+  std::string url = base_url + "/api/assets/" + asset_id + "/thumbnail?size=preview";
+  if (asset["thumbhash"].is<const char *>()) {
+    const char *hash = asset["thumbhash"].as<const char *>();
+    static const char HEX[] = "0123456789ABCDEF";
+    std::string enc;
+    for (const char *c = hash; *c; c++) {
+      unsigned char ch = static_cast<unsigned char>(*c);
+      if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') {
+        enc += static_cast<char>(ch);
+      } else {
+        enc += '%';
+        enc += HEX[ch >> 4];
+        enc += HEX[ch & 0xF];
+      }
+    }
+    if (!enc.empty()) url += "&c=" + enc;
+  }
+  return url;
+}
+
 inline std::string parse_immich_asset_object(JsonObject asset,
                                              const std::string &base_url,
                                              ImmichAssetMeta *out_meta) {
@@ -630,7 +656,7 @@ inline std::string parse_immich_asset_object(JsonObject asset,
     }
   }
 
-  std::string img_url = base_url + "/api/assets/" + asset_id + "/thumbnail?size=preview";
+  std::string img_url = immich_preview_url(base_url, asset_id, asset);
   out_meta->asset_id = asset_id;
   out_meta->image_url = img_url;
   out_meta->date = photo_date;
@@ -840,7 +866,7 @@ inline std::string find_immich_portrait_companion_url(const std::string &body,
       std::swap(width, height);
 
     if (width <= 0 || height <= 0 || height <= width) continue;
-    return base_url + "/api/assets/" + asset_id + "/thumbnail?size=preview";
+    return immich_preview_url(base_url, asset_id, asset);
   }
 
   return "";

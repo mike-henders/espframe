@@ -34,6 +34,37 @@ namespace remote_image {
 
 using image::ImageType;
 
+static PhotoCache *g_photo_cache = nullptr;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+PhotoCache *get_photo_cache() { return g_photo_cache; }
+void set_photo_cache(PhotoCache *cache) { g_photo_cache = cache; }
+
+// Serves a cached file through the same interface as an HTTP response, so the
+// format detection and decode pipeline below doesn't care where bytes come from.
+class CachedFileContainer : public http_request::HttpContainer {
+ public:
+  CachedFileContainer(FILE *file, size_t size) : file_(file) {
+    this->content_length = size;
+    this->status_code = HTTP_CODE_OK;
+  }
+  ~CachedFileContainer() override { this->end(); }
+  int read(uint8_t *buf, size_t max_len) override {
+    if (this->file_ == nullptr) return 0;
+    size_t n = fread(buf, 1, max_len, this->file_);
+    if (n == 0 && ferror(this->file_)) return -1;
+    this->bytes_read_ += n;
+    return static_cast<int>(n);
+  }
+  void end() override {
+    if (this->file_ != nullptr) {
+      fclose(this->file_);
+      this->file_ = nullptr;
+    }
+  }
+
+ protected:
+  FILE *file_;
+};
+
 #ifdef USE_LVGL
 template<typename T> auto refresh_lv_image_descriptor_(T *obj, int) -> decltype(obj->get_lv_image_dsc(), void()) {
   obj->get_lv_image_dsc();
@@ -170,6 +201,20 @@ void OnlineImage::update() {
     this->end_connection_();
   }
   ESP_LOGI(TAG, "Updating image %s", this->url_.c_str());
+  this->from_cache_ = false;
+
+  auto *cache = get_photo_cache();
+  if (cache != nullptr && cache->is_ready()) {
+    size_t cached_size = 0;
+    FILE *cached = cache->open_cached(this->url_, &cached_size);
+    if (cached != nullptr) {
+      ESP_LOGI(TAG, "Cache hit (%zu bytes)", cached_size);
+      this->downloader_ = std::make_shared<CachedFileContainer>(cached, cached_size);
+      this->from_cache_ = true;
+      this->start_decode_();
+      return;
+    }
+  }
 
   std::vector<http_request::Header> headers = {};
 
@@ -218,8 +263,7 @@ void OnlineImage::update() {
 
   if (this->downloader_ == nullptr) {
     ESP_LOGE(TAG, "Download failed.");
-    this->end_connection_();
-    this->download_error_callback_.call();
+    this->error_();
     return;
   }
 
@@ -233,11 +277,18 @@ void OnlineImage::update() {
   }
   if (http_code != HTTP_CODE_OK) {
     ESP_LOGE(TAG, "HTTP result: %d", http_code);
-    this->end_connection_();
-    this->download_error_callback_.call();
+    this->error_();
     return;
   }
 
+  if (cache != nullptr && cache->is_ready()) {
+    this->stored_bytes_ = 0;
+    this->store_file_ = cache->begin_store(this->url_, &this->store_tmp_path_);
+  }
+  this->start_decode_();
+}
+
+void OnlineImage::start_decode_() {
   ESP_LOGD(TAG, "Starting download");
   size_t total_size = this->downloader_->content_length;
 
@@ -258,14 +309,12 @@ void OnlineImage::update() {
 
   if (!this->decoder_) {
     ESP_LOGE(TAG, "Could not instantiate decoder. Image format unsupported: %d", resolved);
-    this->end_connection_();
-    this->download_error_callback_.call();
+    this->error_();
     return;
   }
   auto prepare_result = this->decoder_->prepare(total_size);
   if (prepare_result < 0) {
-    this->end_connection_();
-    this->download_error_callback_.call();
+    this->error_();
     return;
   }
   this->data_start_ = nullptr;
@@ -287,8 +336,10 @@ void OnlineImage::loop() {
     size_t available = this->download_buffer_.free_capacity();
     if (available) {
       available = std::min(available, this->download_buffer_initial_size_);
-      auto len = this->downloader_->read(this->download_buffer_.append(), available);
+      uint8_t *dst = this->download_buffer_.append();
+      auto len = this->downloader_->read(dst, available);
       if (len > 0) {
+        this->tee_(dst, len);
         this->download_buffer_.write(len);
         made_progress = true;
       } else if (len < 0) {
@@ -310,21 +361,18 @@ void OnlineImage::loop() {
     auto detected = this->detect_format_();
     if (detected == ImageFormat::AUTO) {
       ESP_LOGE(TAG, "Could not determine image format from headers or file content");
-      this->end_connection_();
-      this->download_error_callback_.call();
+      this->error_();
       return;
     }
     this->decoder_ = this->create_decoder_for_format_(detected);
     if (!this->decoder_) {
       ESP_LOGE(TAG, "No compiled decoder for detected format %d", detected);
-      this->end_connection_();
-      this->download_error_callback_.call();
+      this->error_();
       return;
     }
     auto prepare_result = this->decoder_->prepare(this->downloader_->content_length);
     if (prepare_result < 0) {
-      this->end_connection_();
-      this->download_error_callback_.call();
+      this->error_();
       return;
     }
     return;
@@ -349,6 +397,7 @@ void OnlineImage::loop() {
 #endif
     this->etag_ = this->downloader_->get_response_header(ETAG_HEADER_NAME);
     this->last_modified_ = this->downloader_->get_response_header(LAST_MODIFIED_HEADER_NAME);
+    this->finish_store_(true);
     this->end_connection_();
     this->download_finished_callback_.call(false);
     return;
@@ -357,8 +406,10 @@ void OnlineImage::loop() {
   size_t available = this->download_buffer_.free_capacity();
   if (available) {
     available = std::min(available, this->download_buffer_initial_size_);
-    auto len = this->downloader_->read(this->download_buffer_.append(), available);
+    uint8_t *dst = this->download_buffer_.append();
+    auto len = this->downloader_->read(dst, available);
     if (len > 0) {
+      this->tee_(dst, len);
       this->download_buffer_.write(len);
       made_progress = true;
     } else if (len < 0) {
@@ -373,8 +424,7 @@ void OnlineImage::loop() {
     auto fed = this->decoder_->decode(this->download_buffer_.data(), this->download_buffer_.unread());
     if (fed < 0) {
       ESP_LOGE(TAG, "Error when decoding image.");
-      this->end_connection_();
-      this->download_error_callback_.call();
+      this->error_();
       return;
     }
     if (fed > 0) {
@@ -384,6 +434,10 @@ void OnlineImage::loop() {
   }
   if (made_progress) {
     this->last_progress_millis_ = millis();
+  } else if (this->from_cache_ && this->download_buffer_.unread() == 0) {
+    // A local file never "stalls": no bytes left and no decode progress means
+    // the cached file is truncated or corrupt.
+    this->fail_download_("Cached file ended before the image decoded", http_request::HTTP_ERROR_CONNECTION_CLOSED);
   } else if ((millis() - this->last_progress_millis_) > DOWNLOAD_STALL_TIMEOUT_MS) {
     this->fail_download_("Download stalled while downloading image", http_request::HTTP_ERROR_CONNECTION_CLOSED);
   }
@@ -558,7 +612,9 @@ std::unique_ptr<ImageDecoder> OnlineImage::create_decoder_for_format_(ImageForma
 
 void OnlineImage::end_connection_() {
   // End every transfer through one path so decoder state, buffered unread bytes,
-  // and temporary buffer growth are all reset together.
+  // and temporary buffer growth are all reset together. An unfinished cache
+  // write is discarded here (success commits earlier, in loop()).
+  this->finish_store_(false);
   if (this->downloader_) {
     this->downloader_->end();
     this->downloader_ = nullptr;
@@ -568,10 +624,71 @@ void OnlineImage::end_connection_() {
   this->download_buffer_.shrink(this->download_buffer_initial_size_);
 }
 
-void OnlineImage::fail_download_(const char *reason, int error_code) {
-  ESP_LOGW(TAG, "%s (%d)", reason, error_code);
+void OnlineImage::error_() {
+  if (this->from_cache_) {
+    ESP_LOGW(TAG, "Dropping cached file that failed to load; it will be downloaded again");
+    auto *cache = get_photo_cache();
+    if (cache != nullptr) cache->invalidate(this->url_);
+    this->from_cache_ = false;
+  }
   this->end_connection_();
   this->download_error_callback_.call();
+}
+
+void OnlineImage::tee_(const uint8_t *data, size_t len) {
+  if (this->store_file_ == nullptr) return;
+  if (fwrite(data, 1, len, this->store_file_) != len) {
+    ESP_LOGW(TAG, "Cache write failed; not caching this image");
+    this->finish_store_(false);
+    return;
+  }
+  this->stored_bytes_ += len;
+}
+
+void OnlineImage::finish_store_(bool ok) {
+  if (this->store_file_ == nullptr) return;
+  if (ok && this->downloader_ && !this->from_cache_) {
+    // The decoder can finish before the last bytes (trailing JPEG/WebP data)
+    // are read. Drain them so the cached file is the complete response.
+    uint8_t chunk[1024];
+    uint32_t start = millis();
+    while (!this->downloader_->is_read_complete() && (millis() - start) < 2000) {
+      int len = this->downloader_->read(chunk, sizeof(chunk));
+      if (len < 0) break;
+      if (len == 0) {
+        yield();
+        continue;
+      }
+      if (fwrite(chunk, 1, len, this->store_file_) != (size_t) len) {
+        ok = false;
+        break;
+      }
+      this->stored_bytes_ += len;
+    }
+    size_t expected = this->downloader_->content_length;
+    if (this->stored_bytes_ == 0 || (expected > 0 && this->stored_bytes_ != expected)) {
+      ESP_LOGW(TAG, "Not caching: stored %zu of %zu bytes", this->stored_bytes_, expected);
+      ok = false;
+    }
+  } else {
+    ok = false;
+  }
+  FILE *file = this->store_file_;
+  this->store_file_ = nullptr;
+  auto *cache = get_photo_cache();
+  if (cache != nullptr) {
+    cache->end_store(this->url_, file, this->store_tmp_path_, this->stored_bytes_, ok);
+  } else {
+    fclose(file);
+    remove(this->store_tmp_path_.c_str());
+  }
+  this->store_tmp_path_.clear();
+  this->stored_bytes_ = 0;
+}
+
+void OnlineImage::fail_download_(const char *reason, int error_code) {
+  ESP_LOGW(TAG, "%s (%d)", reason, error_code);
+  this->error_();
 }
 
 bool OnlineImage::validate_url_(const std::string &url) {
