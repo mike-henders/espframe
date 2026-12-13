@@ -1,0 +1,20 @@
+# =============================================================================
+# DEMO BUILD (local, not for release) - v3 factory build plus experiments
+# =============================================================================
+# - sdtest: one-shot microSD probe 20 s after boot (mount, card info, root
+#   listing; reads only). See components/sdtest/.
+#
+# Build/flash: scripts/firmware.sh esphome run --no-logs \
+#   builds/guition-esp32-p4-jc8012p4a1-v3-demo.yaml --device <port or IP>
+# =============================================================================
+
+packages:
+  base: !include guition-esp32-p4-jc8012p4a1-v3.factory.yaml
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [sdtest]
+
+sdtest:
