@@ -1,5 +1,7 @@
 # =============================================================================
 # CHRISTMAS OVERLAY (demo build only) - garland and holly over the slideshow
+# (garland along the bottom, holly in the top corners: covering feet beats
+# covering heads)
 # =============================================================================
 # Transparent PNGs from assets/christmas/make_overlay.py drawn on the slideshow
 # page above the photo (and portrait pair) but below the clock and captions,
@@ -15,16 +17,16 @@
 
 image:
   # Paths are relative to the build config in builds/.
-  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/garland_top.png
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/garland_bottom.png
     id: xmas_garland_img
     type: RGB565
     transparency: alpha_channel
-  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_bottom_left.png
-    id: xmas_corner_bl_img
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_top_left.png
+    id: xmas_corner_tl_img
     type: RGB565
     transparency: alpha_channel
-  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_bottom_right.png
-    id: xmas_corner_br_img
+  - file: ../devices/guition-esp32-p4-jc8012p4a1/assets/christmas/corner_top_right.png
+    id: xmas_corner_tr_img
     type: RGB565
     transparency: alpha_channel
 
@@ -34,17 +36,17 @@ lvgl:
       - image:
           id: xmas_garland
           src: xmas_garland_img
-          align: TOP_MID
+          align: BOTTOM_MID
           clickable: false
       - image:
-          id: xmas_corner_bl
-          src: xmas_corner_bl_img
-          align: BOTTOM_LEFT
+          id: xmas_corner_tl
+          src: xmas_corner_tl_img
+          align: TOP_LEFT
           clickable: false
       - image:
-          id: xmas_corner_br
-          src: xmas_corner_br_img
-          align: BOTTOM_RIGHT
+          id: xmas_corner_tr
+          src: xmas_corner_tr_img
+          align: TOP_RIGHT
           clickable: false
 
 esphome:
@@ -53,8 +55,8 @@ esphome:
       then:
         - lambda: |-
             lv_obj_t *page = id(slideshow_page)->obj;
-            lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_bl),
-                                 (lv_obj_t *) id(xmas_corner_br)};
+            lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_tl),
+                                 (lv_obj_t *) id(xmas_corner_tr)};
             for (int i = 0; i < 3; i++) {
               lv_obj_set_parent(items[i], page);
               lv_obj_move_to_index(items[i], 2 + i);
@@ -73,8 +75,8 @@ script:
       show: bool
     then:
       - lambda: |-
-          lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_bl),
-                               (lv_obj_t *) id(xmas_corner_br)};
+          lv_obj_t *items[] = {(lv_obj_t *) id(xmas_garland), (lv_obj_t *) id(xmas_corner_tl),
+                               (lv_obj_t *) id(xmas_corner_tr)};
           for (auto *o : items) {
             if (o == nullptr) continue;
             if (show) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);

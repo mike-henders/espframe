@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Generate the Christmas overlay PNGs (demo build): a pine garland with holly
-and baubles across the top, and holly sprigs for the bottom corners.
+and baubles along the bottom, and holly sprigs for the top corners (the top
+stays clear so faces aren't covered).
 
 Run from the repo root with the project venv (Pillow comes with ESPHome):
   .venv/bin/python devices/guition-esp32-p4-jc8012p4a1/assets/christmas/make_overlay.py
 
-Output (RGBA, beside this script): garland_top.png (1280x170),
-corner_bottom_left.png and corner_bottom_right.png (230x210).
+Output (RGBA, beside this script): garland_bottom.png (1280x150),
+corner_top_left.png and corner_top_right.png (230x210).
 Deterministic: a fixed seed, so re-running gives identical files.
 """
 import math
@@ -124,18 +125,20 @@ def finish(img, w, h, name):
 
 
 def garland():
-    W, H = 1280, 170
+    """Bottom border: swags dip toward the bottom edge between raised anchor
+    points, holly where they meet, baubles nestled in the greenery (no strings:
+    nothing hangs at the bottom of the screen)."""
+    W, H = 1280, 150
     img = Image.new("RGBA", (s(W), s(H)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     anchors = [0, 320, 640, 960, 1280]
-    top, sag = 20, 58
+    high, dip = H - 64, 36  # anchor height, how far each swag dips toward the edge
 
     def curve(x):
         seg = min(int(x // 320), 3)
         t = (x - anchors[seg]) / 320
-        return top + sag * (1 - (2 * t - 1) ** 2)
+        return high + dip * (1 - (2 * t - 1) ** 2)
 
-    # garland body: needle clusters every 3 px along the swags
     x = -10.0
     while x <= W + 10:
         y = curve(min(max(x, 0), W - 0.01))
@@ -143,18 +146,19 @@ def garland():
         needle_cluster(d, x, y, math.atan2(dy, 1), 15, 9)
         x += 3
 
-    # baubles hanging from the low point of each swag, small ones between
+    # baubles resting in the low point of each swag, small ones either side
     for i, mid in enumerate((160, 480, 800, 1120)):
-        bauble(d, mid, curve(mid) + 6, 16, BAUBLES[i % len(BAUBLES)], 22)
-        for off, col in ((-80, BAUBLES[(i + 1) % 4]), (80, BAUBLES[(i + 2) % 4])):
+        r = 16
+        bauble(d, mid, curve(mid) - 2 * r + 4, r, BAUBLES[i % len(BAUBLES)], 0)
+        for off, col in ((-78, BAUBLES[(i + 1) % 4]), (78, BAUBLES[(i + 2) % 4])):
             bx = mid + off
-            bauble(d, bx, curve(bx) + 6, 9, col, 10)
+            bauble(d, bx, curve(bx) - 18 + 2, 9, col, 0)
 
-    # holly clusters where the swags meet (ends pulled in from the corners)
+    # holly clusters at the raised anchors, leaves fanning upward
     for ax in (34, 320, 640, 960, 1246):
-        holly_cluster(d, ax, top + 8, 56, math.pi / 2 + rng.uniform(-0.2, 0.2))
+        holly_cluster(d, ax, high - 6, 56, -math.pi / 2 + rng.uniform(-0.2, 0.2))
 
-    finish(img, W, H, "garland_top.png")
+    finish(img, W, H, "garland_bottom.png")
 
 
 def corner():
@@ -174,12 +178,11 @@ def corner():
         holly_leaf(d, cx, cy, ln, ln * 0.42, ang)
     for bx, by, r in ((0, 0, 11), (16, -6, 10), (6, 15, 10.5), (-12, 10, 9.5), (22, 10, 9)):
         berry(d, cx + 14 + bx, cy - 14 + by, r)
-    left = with_shadow(img).resize((W, H), Image.LANCZOS)
-    left.save(os.path.join(OUT, "corner_bottom_left.png"), optimize=True)
-    print("wrote corner_bottom_left.png", left.size)
-    right = left.transpose(Image.FLIP_LEFT_RIGHT)
-    right.save(os.path.join(OUT, "corner_bottom_right.png"), optimize=True)
-    print("wrote corner_bottom_right.png", right.size)
+    # Drawn for a bottom-left corner; flip for the top corners, then add the
+    # shadow so it still falls down and to the right.
+    top_left = img.transpose(Image.FLIP_TOP_BOTTOM)
+    finish(top_left, W, H, "corner_top_left.png")
+    finish(top_left.transpose(Image.FLIP_LEFT_RIGHT), W, H, "corner_top_right.png")
 
 
 if __name__ == "__main__":
