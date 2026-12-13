@@ -26,6 +26,9 @@ LEAF_DARK = (10, 52, 22)
 LEAF_LIGHT = (96, 160, 92)
 BERRY = (196, 18, 32)
 BERRY_DARK = (110, 8, 16)
+# One light for everything: upper left (unit vector toward it, y down), which
+# is also why the drop shadow falls down and to the right.
+LIGHT = (-math.sqrt(0.5), -math.sqrt(0.5))
 BAUBLES = [(200, 24, 36), (214, 168, 52), (200, 24, 36), (190, 196, 204)]
 
 
@@ -67,8 +70,10 @@ def holly_leaf(d, cx, cy, length, width, ang, spikes=5):
     outline = pts_l + [(length * 1.06, 0)] + list(reversed(pts_r))
     poly = [(s(cx + x), s(cy + y)) for x, y in (rot(px, py, ang) for px, py in outline)]
     d.polygon(poly, fill=LEAF + (255,), outline=LEAF_DARK + (255,), width=s(1))
-    # glossy highlight on one half
-    hl = [(px * 0.9 + length * 0.05, py * 0.3) for px, py in pts_l[1:-1]]
+    # glossy highlight on the half that faces the light (pts_l is the -y side)
+    nx, ny = rot(0, -1, ang)
+    lit = pts_l if nx * LIGHT[0] + ny * LIGHT[1] >= 0 else pts_r
+    hl = [(px * 0.9 + length * 0.05, py * 0.3) for px, py in lit[1:-1]]
     hl_poly = [(s(cx + x), s(cy + y)) for x, y in (rot(px, py, ang) for px, py in hl)]
     if len(hl_poly) > 2:
         d.polygon(hl_poly, fill=(40, 118, 58, 255))
@@ -81,7 +86,7 @@ def holly_leaf(d, cx, cy, length, width, ang, spikes=5):
 def berry(d, cx, cy, r):
     d.ellipse([s(cx - r), s(cy - r), s(cx + r), s(cy + r)], fill=BERRY + (255,), outline=BERRY_DARK + (255,), width=s(1))
     hr = r * 0.32
-    hx, hy = cx - r * 0.35, cy - r * 0.35
+    hx, hy = cx + LIGHT[0] * r * 0.5, cy + LIGHT[1] * r * 0.5
     d.ellipse([s(hx - hr), s(hy - hr), s(hx + hr), s(hy + hr)], fill=(255, 220, 220, 210))
 
 
@@ -100,9 +105,11 @@ def bauble(d, cx, top, r, col, string):
     d.rectangle([s(cx - cap_w / 2), s(cy - r - 4), s(cx + cap_w / 2), s(cy - r + 2)], fill=(200, 190, 150, 255))
     d.ellipse([s(cx - r), s(cy - r), s(cx + r), s(cy + r)], fill=col + (255,))
     shade = tuple(int(c * 0.6) for c in col)
-    d.arc([s(cx - r), s(cy - r), s(cx + r), s(cy + r)], 20, 160, fill=shade + (255,), width=s(3))
+    # shade on the side away from the light (PIL arc angles: clockwise from east)
+    away = math.degrees(math.atan2(-LIGHT[1], -LIGHT[0]))
+    d.arc([s(cx - r), s(cy - r), s(cx + r), s(cy + r)], away - 70, away + 70, fill=shade + (255,), width=s(3))
     hr = r * 0.3
-    hx, hy = cx - r * 0.38, cy - r * 0.38
+    hx, hy = cx + LIGHT[0] * r * 0.54, cy + LIGHT[1] * r * 0.54
     d.ellipse([s(hx - hr), s(hy - hr * 0.8), s(hx + hr), s(hy + hr * 0.8)], fill=(255, 255, 255, 190))
 
 
@@ -161,30 +168,39 @@ def garland():
     finish(img, W, H, "garland_bottom.png")
 
 
-def corner():
+def corner(name, right):
+    """Holly sprig for a top corner, drawn in place rather than mirrored, so its
+    highlights come from the same light as the garland's."""
     W, H = 230, 210
     img = Image.new("RGBA", (s(W), s(H)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
+
+    # Laid out as a bottom-left sprig (x right, y up from the bottom edge);
+    # P and A map points and angles into this corner.
+    def P(x, y):
+        return (W - x if right else x, H - y)
+
+    def A(a):
+        a = -a  # top corner: mirror vertically
+        return math.pi - a if right else a
+
     # a short pine sprig hugging the corner
     for k in range(40):
         t = k / 39
-        needle_cluster(d, 8 + t * 150, H - 10 - t * 40, -0.25, 10, 6, (10, 20))
+        needle_cluster(d, *P(8 + t * 150, H - 10 - t * 40), A(-0.25), 10, 6, (10, 20))
     for k in range(26):
         t = k / 25
-        needle_cluster(d, 10 + t * 28, H - 12 - t * 120, -1.3, 9, 5, (10, 18))
+        needle_cluster(d, *P(10 + t * 28, H - 12 - t * 120), A(-1.3), 9, 5, (10, 18))
     # holly fanned out from the corner, berries on top
     cx, cy = 38, H - 40
     for ang, ln in ((-0.15, 120), (-0.75, 128), (-1.35, 112), (-0.45, 96)):
-        holly_leaf(d, cx, cy, ln, ln * 0.42, ang)
+        holly_leaf(d, *P(cx, cy), ln, ln * 0.42, A(ang))
     for bx, by, r in ((0, 0, 11), (16, -6, 10), (6, 15, 10.5), (-12, 10, 9.5), (22, 10, 9)):
-        berry(d, cx + 14 + bx, cy - 14 + by, r)
-    # Drawn for a bottom-left corner; flip for the top corners, then add the
-    # shadow so it still falls down and to the right.
-    top_left = img.transpose(Image.FLIP_TOP_BOTTOM)
-    finish(top_left, W, H, "corner_top_left.png")
-    finish(top_left.transpose(Image.FLIP_LEFT_RIGHT), W, H, "corner_top_right.png")
+        berry(d, *P(cx + 14 + bx, cy - 14 + by), r)
+    finish(img, W, H, name)
 
 
 if __name__ == "__main__":
     garland()
-    corner()
+    corner("corner_top_left.png", right=False)
+    corner("corner_top_right.png", right=True)
