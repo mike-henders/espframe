@@ -9,6 +9,8 @@
 substitutions:
   immich_slide_interval: "15 seconds"
   slideshow_check_interval: "2s"
+  # Half the 1280 px screen less the 45 px margin on each side.
+  pair_caption_width: "550"
 
 # =============================================================================
 # LVGL UI
@@ -29,7 +31,10 @@ lvgl:
             on_press:
               then:
                 - script.execute: slideshow_on_press
-            on_short_click:
+            # on_click, not on_short_click: LVGL drops a short click if it
+            # sees the press last over 0.4 s, and a 0.6-1.7 s loop stall
+            # (photo decode, Immich request) mid-tap made most taps "long".
+            on_click:
               then:
                 - script.execute: slideshow_on_short_click
             on_release:
@@ -50,7 +55,10 @@ lvgl:
             on_press:
               then:
                 - script.execute: slideshow_on_press
-            on_short_click:
+            # on_click, not on_short_click: LVGL drops a short click if it
+            # sees the press last over 0.4 s, and a 0.6-1.7 s loop stall
+            # (photo decode, Immich request) mid-tap made most taps "long".
+            on_click:
               then:
                 - script.execute: slideshow_on_short_click
             on_release:
@@ -305,6 +313,117 @@ lvgl:
                   text_align: center
                   text_color: 0xFFFFFF
                   text_font: noto_400_30_font
+        # Brief < or > at the tapped edge, so a tap is visibly acknowledged
+        # even while the next photo is still loading.
+        # Portrait pairs from different days: the left photo's place and
+        # date, styled and placed like the caption under the clock (which
+        # shows the right photo's) but at the bottom right of the left half.
+        # Positioned and filled by update_photo_metadata_display.
+        - obj:
+            id: pair_caption_left
+            align: BOTTOM_RIGHT
+            hidden: true
+            width: ${pair_caption_width}
+            height: SIZE_CONTENT
+            bg_opa: 0%
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - obj:
+                  id: pair_caption_left_shadow_row
+                  x: 2
+                  y: 2
+                  width: ${pair_caption_width}
+                  height: SIZE_CONTENT
+                  bg_opa: 0%
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: COLUMN
+                    flex_align_main: START
+                    flex_align_cross: END
+                    pad_row: 4
+                  widgets:
+                  - label:
+                      id: pair_caption_left_location_shadow
+                      hidden: true
+                      width: ${pair_caption_width}
+                      text: ""
+                      long_mode: DOT
+                      text_align: right
+                      text_color: 0x000000
+                      text_opa: 20%
+                      text_font: noto_location_400_36_font
+                  - label:
+                      id: pair_caption_left_date_shadow
+                      hidden: true
+                      width: ${pair_caption_width}
+                      text: ""
+                      text_align: right
+                      text_color: 0x000000
+                      text_opa: 20%
+                      text_font: noto_400_28_font
+              - obj:
+                  id: pair_caption_left_row
+                  x: 0
+                  y: 0
+                  width: ${pair_caption_width}
+                  height: SIZE_CONTENT
+                  bg_opa: 0%
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  clickable: false
+                  layout:
+                    type: flex
+                    flex_flow: COLUMN
+                    flex_align_main: START
+                    flex_align_cross: END
+                    pad_row: 4
+                  widgets:
+                  - label:
+                      id: pair_caption_left_location
+                      hidden: true
+                      width: ${pair_caption_width}
+                      text: ""
+                      long_mode: DOT
+                      text_align: right
+                      text_color: 0xFFFFFF
+                      text_font: noto_location_400_36_font
+                  - label:
+                      id: pair_caption_left_date
+                      hidden: true
+                      width: ${pair_caption_width}
+                      text: ""
+                      text_align: right
+                      text_color: 0xFFFFFF
+                      text_font: noto_400_28_font
+        - obj:
+            id: tap_arrow_overlay
+            align: RIGHT_MID
+            x: -32
+            hidden: true
+            width: 104
+            height: 104
+            radius: 52
+            bg_color: 0x000000
+            bg_opa: 45%
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            clickable: false
+            widgets:
+              - label:
+                  id: tap_arrow_label
+                  align: CENTER
+                  text: "${icon_chevron_right}"
+                  text_color: 0xFFFFFF
+                  text_font: icon_font_setup
         - obj:
             id: connection_failed_overlay
             align: CENTER
@@ -522,6 +641,328 @@ lvgl:
                               text_align: center
                               text_color: 0xFFFFFF
                               text_font: noto_400_30_font
+                    - obj:
+                        id: photo_source_family_row
+                        width: 640
+                        height: 58
+                        bg_opa: 0%
+                        border_width: 0
+                        pad_all: 0
+                        scrollable: false
+                        widgets:
+                          - label:
+                              id: photo_source_family_label
+                              text: "Family"
+                              align: CENTER
+                              width: 640
+                              text_align: center
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+
+        # Family source: "Show photos from" page. Opened from the Photo Source
+        # menu's Family row; each row turns one person on or off (taps are
+        # hit-tested in device.yaml's touchscreen on_update, like the menu).
+        - obj:
+            id: family_people_overlay
+            align: CENTER
+            width: ${display_width}
+            height: ${display_height}
+            radius: 0
+            bg_color: 0x000000
+            bg_opa: 100%
+            border_width: 0
+            pad_all: 0
+            scrollable: false
+            clickable: true
+            hidden: true
+            widgets:
+              - label:
+                  id: family_people_close_label
+                  text: "X"
+                  align: TOP_RIGHT
+                  x: -32
+                  y: 24
+                  width: 80
+                  height: 80
+                  text_align: center
+                  text_color: 0xFFFFFF
+                  text_font: noto_400_46_font
+              - obj:
+                  align: CENTER
+                  width: 700
+                  height: SIZE_CONTENT
+                  bg_opa: 0%
+                  border_width: 0
+                  pad_all: 0
+                  scrollable: false
+                  layout:
+                    type: flex
+                    flex_flow: COLUMN
+                    flex_align_main: center
+                    flex_align_cross: center
+                    pad_row: 12
+                  widgets:
+                    - label:
+                        text: "Show photos from"
+                        width: 640
+                        text_align: center
+                        text_color: 0xFFFFFF
+                        text_font: noto_400_46_font
+                    - label:
+                        id: family_people_message
+                        text: "Tap a name to turn it on or off."
+                        width: 640
+                        text_align: center
+                        text_color: 0x888888
+                        text_font: noto_400_28_font
+                    - obj:
+                        id: family_person_row_0
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_0
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_0
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_1
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_1
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_1
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_2
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_2
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_2
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_3
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_3
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_3
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_4
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_4
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_4
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_5
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_5
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_5
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_6
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_6
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_6
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
+                    - obj:
+                        id: family_person_row_7
+                        width: 640
+                        height: 64
+                        bg_color: 0x222222
+                        bg_opa: 100%
+                        radius: 12
+                        border_width: 0
+                        pad_left: 24
+                        pad_right: 24
+                        pad_top: 0
+                        pad_bottom: 0
+                        scrollable: false
+                        hidden: true
+                        widgets:
+                          - label:
+                              id: family_person_name_7
+                              text: ""
+                              align: LEFT_MID
+                              width: 460
+                              long_mode: dot
+                              text_color: 0xFFFFFF
+                              text_font: noto_400_30_font
+                          - label:
+                              id: family_person_state_7
+                              text: ""
+                              align: RIGHT_MID
+                              width: 120
+                              text_align: right
+                              text_color: 0xFFD166
+                              text_font: noto_400_30_font
 
 # =============================================================================
 # CONNECTION FAILED DIM TIMER
@@ -535,6 +976,13 @@ script:
     mode: single
     then:
       - lambda: |-
+          if (lv_indev_t *indev = lv_indev_active()) {
+            lv_point_t point;
+            lv_indev_get_point(indev, &point);
+            id(tap_press_x) = point.x;
+            id(tap_press_y) = point.y;
+          }
+          ESP_LOGD("touch", "Touch down at %d,%d", (int) id(tap_press_x), (int) id(tap_press_y));
           bool touch_woke_display = id(touch_started_while_off) &&
             id(wake_touch_ms) != 0 && (millis() - id(wake_touch_ms)) < 1000;
           id(touch_started_while_off) = touch_woke_display ||
@@ -550,27 +998,37 @@ script:
           condition:
             lambda: 'return !id(touch_started_while_off);'
           then:
-            - script.execute: show_ip_overlay
-            # Double tap: right half -> next, left half -> previous. The
-            # indev point is in LVGL's rotated coordinates, so the halves
-            # follow the screen rotation.
+            # Single tap: left third -> previous, right third -> next,
+            # middle third -> IP address. The indev point is in LVGL's
+            # rotated coordinates, so the thirds follow the screen rotation.
             - lambda: |-
                 lv_indev_t *indev = lv_indev_active();
                 if (indev == nullptr) return;
+                if (id(photo_source_menu_open)) return;  // a swipe opened the menu
+                // on_click also fires after a long press: a 3 s hold that put
+                // the screen to sleep must not change the photo as well.
+                if (id(backlight_paused) || id(screen_schedule_asleep) ||
+                    id(screensaver_display_off_active) || !id(backlight).current_values.is_on()) return;
                 lv_point_t point;
                 lv_indev_get_point(indev, &point);
-                TapSide side = tap_side_for_x(point.x, id(screen_layout_width));
-                switch (register_short_tap(millis(), side, id(last_short_tap_ms), id(last_short_tap_side))) {
+                switch (tap_action(id(tap_press_x), id(tap_press_y), point.x, point.y,
+                                   id(screen_layout_width))) {
                   case TAP_ACTION_NEXT:
-                    ESP_LOGI("touch", "Double tap right: next photo");
+                    ESP_LOGI("touch", "Tap right: next photo");
+                    id(show_tap_arrow).execute(false);
                     id(immich_advance_forward).execute();
                     break;
                   case TAP_ACTION_PREVIOUS:
-                    ESP_LOGI("touch", "Double tap left: previous photo");
+                    ESP_LOGI("touch", "Tap left: previous photo");
+                    id(show_tap_arrow).execute(true);
                     id(immich_show_previous).execute();
+                    break;
+                  case TAP_ACTION_SHOW_IP:
+                    id(show_ip_overlay).execute();
                     break;
                   case TAP_ACTION_NONE:
                   default:
+                    ESP_LOGD("touch", "Touch moved; not a tap");
                     break;
                 }
       - lambda: |-
@@ -581,6 +1039,20 @@ script:
     mode: single
     then:
       - script.stop: backlight_hold_timer
+
+  - id: show_tap_arrow
+    mode: restart
+    parameters:
+      left: bool
+    then:
+      - lambda: |-
+          lv_label_set_text(id(tap_arrow_label), left ? "${icon_chevron_left}" : "${icon_chevron_right}");
+          lv_obj_align(id(tap_arrow_overlay), left ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
+                       left ? 32 : -32, 0);
+          lv_obj_move_foreground(id(tap_arrow_overlay));
+          lv_obj_clear_flag(id(tap_arrow_overlay), LV_OBJ_FLAG_HIDDEN);
+      - delay: 700ms
+      - lambda: 'lv_obj_add_flag(id(tap_arrow_overlay), LV_OBJ_FLAG_HIDDEN);'
 
   - id: show_ip_overlay
     mode: restart
@@ -726,6 +1198,36 @@ select:
 interval:
   - interval: ${slideshow_check_interval}
     then:
+      # Overdue watchdog: a photo more than a minute late means a busy flag
+      # is holding the timer. Log the state (once per overdue spell) so the
+      # flag can be identified.
+      - lambda: |-
+          static bool overdue_logged = false;
+          static uint32_t not_started_since = 0;
+          if (id(backlight_paused) || id(photo_source_menu_open)) { not_started_since = 0; return; }
+          if (!id(immich_fetch_started)) {
+            if (not_started_since == 0) not_started_since = millis() | 1;
+            if (!overdue_logged && millis() - not_started_since > 120000) {
+              overdue_logged = true;
+              ESP_LOGW("immich", "OVERDUE: no photo fetched for 2 min (fetch not started)");
+              id(espframe_core).slideshow().state().diagnostic_reason = "fetch not started";
+              id(log_immich_diag).execute();
+            }
+            return;
+          }
+          not_started_since = 0;
+          auto &st = id(espframe_core).slideshow().state();
+          uint32_t late_ms = millis() - st.last_advance_ms;
+          if (late_ms < (uint32_t) id(slideshow_interval_sec) * 1000 + 60000) { overdue_logged = false; return; }
+          if (overdue_logged) return;
+          overdue_logged = true;
+          ESP_LOGW("immich", "OVERDUE %us: img0=%d img1=%d img2=%d pl=%d pr=%d ppl=%d ppr=%d",
+                   (unsigned) (late_ms / 1000),
+                   id(immich_img_0).is_downloading(), id(immich_img_1).is_downloading(), id(immich_img_2).is_downloading(),
+                   id(immich_portrait_left).is_downloading(), id(immich_portrait_right).is_downloading(),
+                   id(immich_portrait_preload_left).is_downloading(), id(immich_portrait_preload_right).is_downloading());
+          st.diagnostic_reason = "slideshow overdue";
+          id(log_immich_diag).execute();
       - if:
           condition:
             lambda: |-

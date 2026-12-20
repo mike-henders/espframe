@@ -18,7 +18,7 @@ The firmware runs on ESP32-P4 hardware with [ESPHome](https://esphome.io/) and c
 - **Display Tone Adjustment** — Adjust colour temperature so the panel looks right (e.g. warm the image if it’s too blue).
 - **Night Tone** — Automatically adjust screen tone between sunset and sunrise.
 - **Screen Scheduling** — Schedule when to turn off the display; set daytime and night-time brightness levels separately.
-- **Portrait Pairing** — Automatically pairs portrait photos taken on the same day for a side-by-side display that fills the screen edge-to-edge.
+- **Portrait Pairing** — Automatically pairs portrait photos taken on the same day for a side-by-side display that fills the screen edge-to-edge. Without a same-day partner, another portrait from the slideshow's photos is used.
 - **Accent Color Fill** — Replaces black letterbox bars with a muted color sampled from the photo itself.
 - **Clock Overlay** — Displays the current time over your photos when enabled in settings.
 - **No Hub Required** — Connects directly to your Immich server over HTTP or HTTPS — no Home Assistant, cloud service, or extra software needed.

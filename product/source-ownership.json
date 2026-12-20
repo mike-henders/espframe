@@ -13,7 +13,8 @@
     "product",
     "scripts",
     "tests",
-    "components/espframe"
+    "components/espframe",
+    "components/sd_photo_cache"
   ],
   "generated": [
     {

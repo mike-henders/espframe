@@ -340,15 +340,15 @@
     },
     {
       "action": "Show IP address",
-      "gesture": "Tap the photo once"
+      "gesture": "Tap the middle third of the screen"
     },
     {
       "action": "Next photo",
-      "gesture": "Double-tap the right half of the screen"
+      "gesture": "Tap the right third of the screen"
     },
     {
       "action": "Previous photo",
-      "gesture": "Double-tap the left half of the screen"
+      "gesture": "Tap the left third of the screen"
     }
   ],
   "screen_brightness_day_night_source": "sunrise/sunset",
@@ -412,7 +412,8 @@
     "Album",
     "Person",
     "Tag",
-    "Memories"
+    "Memories",
+    "Family"
   ],
   "photo_source_auto_apply_behavior": "Changes apply automatically shortly after you change a control",
   "photo_source_id_limit": 255,

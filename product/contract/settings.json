@@ -6,14 +6,15 @@
       "name": "Photos: Source"
     },
     "default": "All Photos",
-    "docs_description": "Choose all photos, favorites, albums, people, tags, or Immich memories.",
+    "docs_description": "Choose all photos, favorites, albums, people, tags, Immich memories, or Family (your photos plus albums others share with you).",
     "options": [
       "All Photos",
       "Favorites",
       "Album",
       "Person",
       "Tag",
-      "Memories"
+      "Memories",
+      "Family"
     ],
     "firmware_files": [
       "common/addon/immich_filter.yaml"

@@ -155,10 +155,20 @@ int HOT JpegDecoder::decode(uint8_t *buffer, size_t size) {
   }
 
   int lines_this_chunk = 0;
+  // Stop after CHUNK_BUDGET_MS as well as after SCANLINES_PER_CHUNK output
+  // rows. A 2160-pixel-wide row takes several ms in software, so 100 output
+  // rows blocked the main loop for ~2 s at a time: taps were lost or late,
+  // and a tap could be taken for the 3 s hold that puts the screen to sleep.
+  // At least one row is decoded per call.
+  const uint32_t chunk_start_ms = millis();
+  bool decoded_row = false;
   while (this->cinfo_->output_scanline < this->cinfo_->output_height &&
-         lines_this_chunk < SCANLINES_PER_CHUNK) {
+         lines_this_chunk < SCANLINES_PER_CHUNK &&
+         (!decoded_row || millis() - chunk_start_ms < CHUNK_BUDGET_MS)) {
     uint8_t *row_ptr = this->row_buffer_;
     jpeg_read_scanlines(this->cinfo_, &row_ptr, 1);
+    decoded_row = true;
+    this->decode_progress_ = true;
 
     if ((this->current_scanline_ & 63) == 0) {
       App.feed_wdt();

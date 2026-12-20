@@ -7,6 +7,7 @@
 #include "components/espframe/configuration_contract_generated.h"
 #include "components/espframe/duration_helpers.h"
 #include "components/espframe/immich_helpers.h"
+#include "components/espframe/photo_batch.h"
 #include "components/espframe/touch_gestures.h"
 
 struct PhotoMeta {
@@ -18,6 +19,7 @@ struct PhotoMeta {
 struct SlotMeta : PhotoMeta {
   std::string datetime, companion_url, pending_asset_id;
   bool ready = false, is_portrait = false;
+  PhotoMeta companion;
 };
 
 struct DisplayMeta : PhotoMeta {
@@ -838,6 +840,47 @@ static void test_slideshow_component_companion_result_flow() {
   assert(cmd.kind == SLIDESHOW_COMMAND_START_PRELOAD_LEFT);
   assert(cmd.slot == 1);
 
+  // A preloaded pair on screen owns the preload images: the next portrait's
+  // companion is remembered on its slot but not preloaded over them.
+  PortraitState showing_preloaded;
+  showing_preloaded.is_pair = true;
+  showing_preloaded.using_preload = true;
+  int busy_preload_slot = -1;
+  bool busy_left = true, busy_right = true;
+  std::string busy_url;
+  slot2 = make_slot("next-portrait", true);
+  handled = slideshow.on_companion_found(
+      "https://example.test/next-companion", showing_preloaded, busy_url, 2, 0,
+      slot0, slot1, slot2, busy_preload_slot, busy_left, busy_right);
+  assert(handled);
+  assert(busy_preload_slot == -1);
+  assert(busy_left && busy_right);
+  assert(slot2.companion_url == "https://example.test/next-companion");
+  assert(!slideshow.has_command());
+
+  // The partner's date and place are kept with its URL, for the pair's
+  // per-photo captions; a search result without them leaves none behind.
+  PhotoMeta partner;
+  partner.asset_id = "partner";
+  partner.date = "1 November, 2026";
+  partner.location = "Victoria";
+  PortraitState fresh;
+  std::string partner_url;
+  int partner_preload_slot = -1;
+  bool partner_left = false, partner_right = false;
+  handled = slideshow.on_companion_found(
+      "https://example.test/partner", fresh, partner_url, 0, 0,
+      slot0, slot1, slot2, partner_preload_slot, partner_left, partner_right, &partner);
+  assert(handled);
+  assert(slot0.companion.asset_id == "partner" && slot0.companion.location == "Victoria");
+  assert(slideshow.pop_command(cmd) && cmd.kind == SLIDESHOW_COMMAND_START_PORTRAIT_LEFT);
+  fresh = PortraitState{};
+  handled = slideshow.on_companion_found(
+      "https://example.test/next-companion", fresh, partner_url, 2, 0,
+      slot0, slot1, slot2, partner_preload_slot, partner_left, partner_right);
+  assert(handled && slot2.companion.asset_id.empty());
+  slideshow.clear_commands();
+
   bool displayed = false;
   portrait.workflow_busy = true;
   slideshow.handle_companion_not_found(
@@ -847,6 +890,7 @@ static void test_slideshow_component_companion_result_flow() {
   assert(!portrait.workflow_busy);
   assert(displayed);
   assert(slot0.companion_url.empty());
+  assert(slot0.companion.asset_id.empty());
   assert(slideshow.pop_command(cmd));
   assert(cmd.kind == SLIDESHOW_COMMAND_DISPLAY_CURRENT);
 }
@@ -916,48 +960,82 @@ static void test_configuration_contract_capabilities() {
   assert(capabilities.find("\"configuration_parameter\":\"configuration\"") != std::string::npos);
 }
 
-static void test_double_tap_navigation() {
-  assert(tap_side_for_x(0, 800) == TAP_SIDE_LEFT);
-  assert(tap_side_for_x(399, 800) == TAP_SIDE_LEFT);
-  assert(tap_side_for_x(400, 800) == TAP_SIDE_RIGHT);
-  assert(tap_side_for_x(799, 800) == TAP_SIDE_RIGHT);
+static void test_tap_navigation() {
+  // Thirds of an 800-wide layout: 0-265 previous, 266-533 IP, 534-799 next.
+  assert(tap_action_for_x(0, 800) == TAP_ACTION_PREVIOUS);
+  assert(tap_action_for_x(265, 800) == TAP_ACTION_PREVIOUS);
+  assert(tap_action_for_x(266, 800) == TAP_ACTION_SHOW_IP);
+  assert(tap_action_for_x(533, 800) == TAP_ACTION_SHOW_IP);
+  assert(tap_action_for_x(534, 800) == TAP_ACTION_NEXT);
+  assert(tap_action_for_x(799, 800) == TAP_ACTION_NEXT);
+  // Landscape 1280: same split, symmetric.
+  assert(tap_action_for_x(425, 1280) == TAP_ACTION_PREVIOUS);
+  assert(tap_action_for_x(426, 1280) == TAP_ACTION_SHOW_IP);
+  assert(tap_action_for_x(853, 1280) == TAP_ACTION_SHOW_IP);
+  assert(tap_action_for_x(854, 1280) == TAP_ACTION_NEXT);
+  assert(tap_action_for_x(10, 0) == TAP_ACTION_NONE);
 
-  uint32_t last_ms = 0;
-  int last_side = TAP_SIDE_LEFT;
+  // A still finger is a tap; small jitter still counts.
+  assert(tap_action(1200, 400, 1200, 400, 1280) == TAP_ACTION_NEXT);
+  assert(tap_action(100, 400, 100 + TAP_MAX_MOVE_PX, 400 - TAP_MAX_MOVE_PX, 1280) == TAP_ACTION_PREVIOUS);
+  // A swipe (e.g. down from the top to open the menu) is not a tap.
+  assert(tap_action(1200, 20, 1200, 200, 1280) == TAP_ACTION_NONE);
+  assert(tap_action(100, 400, 100 + TAP_MAX_MOVE_PX + 1, 400, 1280) == TAP_ACTION_NONE);
+}
 
-  // Right double tap -> next; the pair is consumed.
-  assert(register_short_tap(1000, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(1300, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NEXT);
-  assert(last_ms == 0);
-  assert(register_short_tap(1500, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
+static void test_photo_batch() {
+  auto item = [](const std::string &id, bool known, bool portrait) {
+    ImmichBatchItem it;
+    it.meta.asset_id = id;
+    it.meta.orientation_known = known;
+    it.meta.is_portrait = portrait;
+    it.url = "http://immich/api/assets/" + id + "/thumbnail?size=preview";
+    return it;
+  };
+  assert(immich_source_uses_batch("All Photos") && immich_source_uses_batch("Favorites") &&
+         immich_source_uses_batch("Family"));
+  assert(!immich_source_uses_batch("Album") && !immich_source_uses_batch("Memories"));
 
-  // Left double tap -> previous.
-  last_ms = 0;
-  assert(register_short_tap(5000, TAP_SIDE_LEFT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(5399, TAP_SIDE_LEFT, last_ms, last_side) == TAP_ACTION_PREVIOUS);
+  ImmichPhotoBatch batch;
+  const std::string key = immich_batch_key("{\"size\":20}", "Any");
+  assert(!batch.has(key));
+  batch.set(key, {item("a", true, false), item("b", true, true), item("c", false, false)});
+  assert(batch.has(key) && batch.size() == 3);
+  // A different search (source, filters, hidden people) never uses this batch.
+  assert(!batch.has(immich_batch_key("{\"size\":20,\"isFavorite\":true}", "Any")));
+  assert(!batch.has(immich_batch_key("{\"size\":20}", "Portrait Only")));
 
-  // Taps on different halves are two single taps; the second starts a new window.
-  last_ms = 0;
-  assert(register_short_tap(8000, TAP_SIDE_LEFT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(8200, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(8400, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NEXT);
+  ImmichBatchItem out;
+  assert(batch.pop("Any", out) && out.meta.asset_id == "a");
+  assert(batch.pop("Any", out) && out.meta.asset_id == "b");
+  assert(batch.pop("Any", out) && out.meta.asset_id == "c");
+  assert(!batch.pop("Any", out) && !batch.has(key));
 
-  // Too slow -> the second tap only starts a new window.
-  last_ms = 0;
-  assert(register_short_tap(10000, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(10400, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(last_ms == 10400);
+  // Orientation filter: non-matching (and unknown) photos are skipped and dropped.
+  const std::string pkey = immich_batch_key("{\"size\":20}", "Portrait Only");
+  batch.set(pkey, {item("l1", true, false), item("u", false, true), item("p1", true, true), item("l2", true, false)});
+  assert(batch.pop("Portrait Only", out) && out.meta.asset_id == "p1");
+  assert(batch.size() == 1);
+  assert(!batch.pop("Portrait Only", out) && batch.size() == 0);
 
-  // A first tap at millis() == 0 (boot, or the 32-bit wrap) still pairs.
-  last_ms = 0;
-  assert(register_short_tap(0, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(last_ms != 0);
-  assert(register_short_tap(200, TAP_SIDE_RIGHT, last_ms, last_side) == TAP_ACTION_NEXT);
+  batch.set(key, {item("x", true, false)});
+  batch.clear();  // API key changed
+  assert(!batch.has(key) && batch.key().empty());
 
-  // Across the wrap: first tap just before it, second just after.
-  last_ms = 0;
-  assert(register_short_tap(0xFFFFFF00u, TAP_SIDE_LEFT, last_ms, last_side) == TAP_ACTION_NONE);
-  assert(register_short_tap(0x00000050u, TAP_SIDE_LEFT, last_ms, last_side) == TAP_ACTION_PREVIOUS);
+  // Partner for a portrait with no same-day partner: the first portrait in
+  // the batch other than the photo itself, removed so it is not shown twice.
+  batch.set(key, {item("l1", true, false), item("self", true, true), item("u", false, true),
+                  item("p1", true, true), item("p2", true, true)}, "Family");
+  assert(!batch.take_portrait("All Photos", "self", out));  // batch of another source
+  assert(!batch.take_portrait("", "self", out));
+  assert(batch.take_portrait("Family", "self", out) && out.meta.asset_id == "p1");
+  assert(batch.size() == 4);
+  assert(batch.pop("Any", out) && out.meta.asset_id == "l1");
+  assert(batch.pop("Any", out) && out.meta.asset_id == "self");
+  assert(batch.take_portrait("Family", "self", out) && out.meta.asset_id == "p2");
+  assert(!batch.take_portrait("Family", "self", out));  // only the unknown-orientation one left
+  batch.set(key, {item("p3", true, true)});  // no source given: never used for partners
+  assert(!batch.take_portrait("Family", "self", out));
 }
 
 int main() {
@@ -976,7 +1054,8 @@ int main() {
   test_slideshow_component_companion_result_flow();
   test_slideshow_component_display_current_flow();
   test_configuration_contract_capabilities();
-  test_double_tap_navigation();
+  test_tap_navigation();
+  test_photo_batch();
   std::cout << "espframe helper tests passed\n";
   return 0;
 }

@@ -106,11 +106,11 @@ def check_firmware_update_metadata(product: dict, errors: list[str]) -> None:
     ):
         require_contains(firmware_yaml, needle, "common/addon/firmware_update.yaml", errors)
     for needle in (
-        "id(backlight_manual_off) ||",
-        "(id(schedule_enabled).state && id(screen_schedule_asleep))",
+        "return id(schedule_enabled).state && id(screen_schedule_asleep);",
+        "id(backlight_manual_off) = false;",
         "id(backlight_paused) = true;",
         "id(screensaver_display_off_active) = true;",
-        "Preserved display sleep state after firmware update",
+        "Preserved scheduled display sleep after firmware update",
         "script.execute: backlight_schedule_display_off",
         "script.execute: screen_schedule_boot_recover",
     ):

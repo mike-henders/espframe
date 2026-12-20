@@ -18,10 +18,11 @@ substitutions:
 # ring buffer, display, portrait, preload, navigation, and diagnostic state.
 # -----------------------------------------------------------------------------
 globals:
-  - id: last_short_tap_ms
-    type: uint32_t
+  # Where the current touch started (LVGL coordinates), to tell taps from swipes.
+  - id: tap_press_x
+    type: int
     initial_value: '0'
-  - id: last_short_tap_side
+  - id: tap_press_y
     type: int
     initial_value: '0'
   - id: last_photo_displayed_ms
@@ -39,6 +40,15 @@ globals:
   - id: photo_source_menu_selection_index
     type: int
     initial_value: '0'
+  # Family "Show photos from" page (opened from the Photo Source menu).
+  - id: family_people_open
+    type: bool
+    initial_value: 'false'
+  - id: family_people_toggle_index
+    type: int
+    initial_value: '0'
+  - id: family_people_hidden_on_open
+    type: std::string
 
 # -----------------------------------------------------------------------------
 # Metadata display mode (persisted across reboots)
@@ -327,7 +337,7 @@ remote_image:
             id(espframe_slideshow_dispatch).execute();
 
 # -----------------------------------------------------------------------------
-# Navigation buttons: same actions as the double-tap gestures
+# Navigation buttons: same actions as the left/right taps
 # -----------------------------------------------------------------------------
 button:
   - platform: template
@@ -493,8 +503,12 @@ script:
                 ESP_LOGI("immich", "No previous image available");
                 break;
               case SLIDESHOW_COMMAND_DISPLAY_PRELOADED_PAIR:
-                if (id(espframe_core).slideshow().state().portrait_preload_slot != id(espframe_core).slideshow().state().active_slot ||
-                    !id(espframe_core).slideshow().state().portrait_preload_left_ready || !id(espframe_core).slideshow().state().portrait_preload_right_ready) {
+                // after_display_current has already matched the preload to
+                // the active slot and cleared portrait_preload_slot (so the
+                // next portrait can preload). Checking the slot again here
+                // rejected every preloaded pair: the previous photo stayed up
+                // a second interval and the portrait was skipped.
+                if (!id(espframe_core).slideshow().state().portrait_preload_left_ready || !id(espframe_core).slideshow().state().portrait_preload_right_ready) {
                   ESP_LOGW("immich", "Preloaded pair not fully ready for active slot %d; deferring display", id(espframe_core).slideshow().state().active_slot);
                   id(espframe_core).slideshow().state().diagnostic_reason = "preloaded pair not ready";
                   id(log_immich_diag).execute();
@@ -520,6 +534,7 @@ script:
                   lv_img_set_src(id(portrait_left_img), left_dsc);
                   lv_img_set_src(id(portrait_right_img), right_dsc);
                 }
+                ESP_LOGI("immich", "PAIR displayed for slot %d (preloaded)", id(espframe_core).slideshow().state().active_slot);
                 id(extract_accent_color).execute();
                 id(apply_warm_tones).execute();
                 break;
@@ -536,7 +551,6 @@ script:
           if (!id(developer_features_enabled).state) return;
           if (lv_scr_act() != id(slideshow_page)->obj) return;
           id(backlight_hold_timer).stop();
-          id(last_short_tap_ms) = 0;
           id(photo_source_menu_open) = true;
           lv_obj_set_size(id(photo_source_menu_overlay), lv_pct(100), lv_pct(100));
           lv_obj_align(id(photo_source_menu_overlay), LV_ALIGN_CENTER, 0, 0);
@@ -555,6 +569,7 @@ script:
           set_source_style(id(photo_source_person_label), "Person");
           set_source_style(id(photo_source_tag_label), "Tag");
           set_source_style(id(photo_source_memories_label), "Memories");
+          set_source_style(id(photo_source_family_label), "Family");
           lv_obj_clear_flag(id(photo_source_menu_overlay), LV_OBJ_FLAG_HIDDEN);
 
   - id: close_photo_source_menu
@@ -590,6 +605,9 @@ script:
             case 5:
               source = "Memories";
               break;
+            case 6:
+              source = "Family";
+              break;
             case 0:
             default:
               source = "All Photos";
@@ -619,6 +637,18 @@ script:
           }
 
           const bool changed = source != id(photo_source_select).current_option();
+          if (source == "Family") {
+            lv_obj_add_flag(id(photo_source_menu_message), LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(id(photo_source_menu_overlay), LV_OBJ_FLAG_HIDDEN);
+            if (changed) {
+              id(espframe_core).slideshow().clear_commands();
+              auto call = id(photo_source_select).make_call();
+              call.set_option(source);
+              call.perform();
+            }
+            id(show_family_people_menu).execute();
+            return;
+          }
           id(photo_source_menu_open) = false;
           id(espframe_core).slideshow().state().last_advance_ms = millis();
           id(last_photo_displayed_ms) = millis();
@@ -633,6 +663,104 @@ script:
           } else {
             id(espframe_slideshow_dispatch).execute();
           }
+
+  # Family "Show photos from" page. photo_source_menu_open stays true while it
+  # is open, so the slideshow stays paused and taps go to the menu handler.
+  - id: show_family_people_menu
+    mode: single
+    then:
+      - lambda: |-
+          id(photo_source_menu_open) = true;
+          id(family_people_open) = true;
+          id(family_people_hidden_on_open) = id(immich_family_hidden).state;
+          lv_obj_set_size(id(family_people_overlay), lv_pct(100), lv_pct(100));
+          lv_obj_align(id(family_people_overlay), LV_ALIGN_CENTER, 0, 0);
+          lv_label_set_text(id(family_people_message), id(immich_family).loaded()
+            ? "Tap a name to turn it on or off." : "Looking for shared albums...");
+          lv_obj_clear_flag(id(family_people_overlay), LV_OBJ_FLAG_HIDDEN);
+      - script.execute: family_people_menu_update
+      # Pick up anyone who started sharing since the last reload.
+      - script.execute: immich_family_refresh_albums
+
+  - id: family_people_menu_update
+    mode: queued
+    then:
+      - lambda: |-
+          if (!id(family_people_open)) return;
+          lv_obj_t *rows[] = {id(family_person_row_0), id(family_person_row_1), id(family_person_row_2),
+                              id(family_person_row_3), id(family_person_row_4), id(family_person_row_5),
+                              id(family_person_row_6), id(family_person_row_7)};
+          lv_obj_t *names[] = {id(family_person_name_0), id(family_person_name_1), id(family_person_name_2),
+                               id(family_person_name_3), id(family_person_name_4), id(family_person_name_5),
+                               id(family_person_name_6), id(family_person_name_7)};
+          lv_obj_t *states[] = {id(family_person_state_0), id(family_person_state_1), id(family_person_state_2),
+                                id(family_person_state_3), id(family_person_state_4), id(family_person_state_5),
+                                id(family_person_state_6), id(family_person_state_7)};
+          const auto &people = id(immich_family).people();
+          const std::string &hidden = id(immich_family_hidden).state;
+          for (size_t i = 0; i < FAMILY_MAX_PEOPLE_ROWS; i++) {
+            if (i >= people.size()) {
+              lv_obj_add_flag(rows[i], LV_OBJ_FLAG_HIDDEN);
+              continue;
+            }
+            const bool on = id(immich_family).shown(people[i].id, hidden);
+            lv_label_set_text(names[i], people[i].name.c_str());
+            lv_label_set_text(states[i], on ? "On" : "Off");
+            lv_obj_set_style_text_color(states[i], lv_color_hex(on ? 0xFFD166 : 0x888888), LV_PART_MAIN);
+            lv_obj_set_style_text_opa(names[i], on ? LV_OPA_COVER : LV_OPA_50, LV_PART_MAIN);
+            lv_obj_clear_flag(rows[i], LV_OBJ_FLAG_HIDDEN);
+          }
+          if (id(immich_family).loaded() && people.size() == 1) {
+            lv_label_set_text(id(family_people_message), "No albums are shared with you yet.");
+          } else if (id(immich_family).loaded()) {
+            lv_label_set_text(id(family_people_message), "Tap a name to turn it on or off.");
+          }
+
+  - id: toggle_family_person
+    mode: single
+    then:
+      - lambda: |-
+          const auto &people = id(immich_family).people();
+          int i = id(family_people_toggle_index);
+          if (i < 0 || i >= (int) people.size()) return;
+          const std::string person = people[i].id;
+          std::string hidden = id(immich_family_hidden).state;
+          if (id(immich_family).shown(person, hidden)) {
+            if (id(immich_family).shown_count(hidden) <= 1) {
+              lv_label_set_text(id(family_people_message), "Keep at least one turned on.");
+              return;
+            }
+            hidden = family_csv_add(hidden, person, id(immich_family).person_ids());
+          } else {
+            hidden = family_csv_remove(hidden, person);
+          }
+          ESP_LOGI("immich", "Family: %s turned %s on the frame", people[i].name.c_str(),
+                   id(immich_family).shown(person, hidden) ? "on" : "off");
+          // Saved now (a call, so the text entity writes it to flash); the
+          // slideshow is refreshed when the page closes.
+          auto call = id(immich_family_hidden).make_call();
+          call.set_value(hidden);
+          call.perform();
+          lv_label_set_text(id(family_people_message), "Tap a name to turn it on or off.");
+      - script.execute: family_people_menu_update
+
+  - id: close_family_people_menu
+    mode: single
+    then:
+      - lambda: |-
+          id(family_people_open) = false;
+          id(photo_source_menu_open) = false;
+          id(espframe_core).slideshow().state().last_advance_ms = millis();
+          id(last_photo_displayed_ms) = millis();
+          lv_obj_add_flag(id(family_people_overlay), LV_OBJ_FLAG_HIDDEN);
+      - if:
+          condition:
+            lambda: 'return id(immich_family_hidden).state != id(family_people_hidden_on_open);'
+          then:
+            - lambda: 'ESP_LOGI("immich", "Family: %s", id(immich_family).summary(id(immich_family_hidden).state).c_str());'
+            - script.execute: flush_slots_and_refetch
+          else:
+            - script.execute: espframe_slideshow_dispatch
 
   - id: log_immich_diag
     mode: restart
@@ -849,28 +977,77 @@ script:
     mode: single
     then:
       - lambda: |-
+          auto &st = id(espframe_core).slideshow().state();
+          auto location_of = [&](const PhotoMeta &m) -> std::string {
+            if (!id(photo_metadata_location_enabled).state) return "";
+            return m.location;
+          };
+          auto date_of = [&](const PhotoMeta &m) -> std::string {
+            if (!id(photo_metadata_date_enabled).state) return "";
+            const std::string mode = id(photo_metadata_date_format).current_option();
+            if (mode == "Relative Date") {
+              auto now = id(sntp_time).now();
+              if (!now.is_valid()) return "";
+              return format_photo_age(m.year, m.month, m.day, now.year, now.month, now.day_of_month);
+            }
+            const std::string format = id(photo_metadata_date_taken_format).current_option();
+            if (format == "January 1, 2026" || format == "January 1, 2000" || format == "Month Day, Year") {
+              return format_photo_date_month_day_year(m.year, m.month, m.day);
+            }
+            return m.date;
+          };
+
+          // A portrait pair from two different days shows each photo's place
+          // and date: the right photo's under the clock (as for a single
+          // photo) and the left photo's at the bottom right of the left half.
+          // A same-day pair shows one caption, on the right photo.
+          const SlotMeta &active_meta = st.slot(st.active_slot);
+          const bool pair = st.active_slot_displayed && st.portrait.is_pair &&
+                            !id(screen_layout_portrait) && !active_meta.companion.asset_id.empty();
+          const PhotoMeta &left_meta = st.current_display;
+          const PhotoMeta &right_meta = pair ? (const PhotoMeta &) active_meta.companion : left_meta;
+
           std::string location_text;
           std::string date_text;
-          if (id(espframe_core).slideshow().state().active_slot_displayed) {
-            if (id(photo_metadata_location_enabled).state && !id(espframe_core).slideshow().state().current_display.location.empty()) {
-              location_text = id(espframe_core).slideshow().state().current_display.location;
+          std::string left_location;
+          std::string left_date;
+          if (st.active_slot_displayed) {
+            location_text = location_of(right_meta);
+            date_text = date_of(right_meta);
+          }
+          if (pair) {
+            const bool same_day = left_meta.year != 0
+              ? (left_meta.year == right_meta.year && left_meta.month == right_meta.month && left_meta.day == right_meta.day)
+              : left_meta.date == right_meta.date;
+            if (same_day) {
+              if (location_text.empty()) location_text = location_of(left_meta);
+            } else {
+              left_location = location_of(left_meta);
+              left_date = date_of(left_meta);
             }
-            if (id(photo_metadata_date_enabled).state) {
-              const std::string mode = id(photo_metadata_date_format).current_option();
-              if (mode == "Relative Date") {
-                auto now = id(sntp_time).now();
-                if (now.is_valid()) {
-                  date_text = format_photo_age(id(espframe_core).slideshow().state().current_display.year, id(espframe_core).slideshow().state().current_display.month, id(espframe_core).slideshow().state().current_display.day,
-                                               now.year, now.month, now.day_of_month);
-                }
-              } else {
-                const std::string format = id(photo_metadata_date_taken_format).current_option();
-                if (format == "January 1, 2026" || format == "January 1, 2000" || format == "Month Day, Year") {
-                  date_text = format_photo_date_month_day_year(id(espframe_core).slideshow().state().current_display.year, id(espframe_core).slideshow().state().current_display.month, id(espframe_core).slideshow().state().current_display.day);
-                } else {
-                  date_text = id(espframe_core).slideshow().state().current_display.date;
-                }
-              }
+          }
+          {
+            lv_obj_t *loc_labels[] = {id(pair_caption_left_location), id(pair_caption_left_location_shadow)};
+            lv_obj_t *date_labels[] = {id(pair_caption_left_date), id(pair_caption_left_date_shadow)};
+            for (auto *l : loc_labels) {
+              lv_label_set_text(l, left_location.c_str());
+              if (left_location.empty()) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+              else lv_obj_clear_flag(l, LV_OBJ_FLAG_HIDDEN);
+            }
+            for (auto *l : date_labels) {
+              lv_label_set_text(l, left_date.c_str());
+              if (left_date.empty()) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);
+              else lv_obj_clear_flag(l, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (left_location.empty() && left_date.empty()) {
+              lv_obj_add_flag(id(pair_caption_left), LV_OBJ_FLAG_HIDDEN);
+            } else {
+              // Same margins as the caption under the clock (45 px from the
+              // right edge, 50 px from the bottom), within the left half.
+              lv_obj_align(id(pair_caption_left), LV_ALIGN_BOTTOM_RIGHT,
+                           -(id(screen_layout_width) / 2 + 45), -50);
+              lv_obj_move_foreground(id(pair_caption_left));
+              lv_obj_clear_flag(id(pair_caption_left), LV_OBJ_FLAG_HIDDEN);
             }
           }
 

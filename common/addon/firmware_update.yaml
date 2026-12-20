@@ -164,27 +164,22 @@ script:
     mode: restart
     then:
       - script.stop: screen_schedule_wake_timeout_check
+      # Only the night schedule keeps the screen off across an update. A
+      # manual sleep does not survive a restart (see screen_schedule_boot_guard).
       - if:
           condition:
             lambda: |-
-              return id(backlight_manual_off) ||
-                     (id(schedule_enabled).state && id(screen_schedule_asleep));
+              return id(schedule_enabled).state && id(screen_schedule_asleep);
           then:
             - lambda: |-
-                bool scheduled_sleep = id(schedule_enabled).state && id(screen_schedule_asleep);
                 id(firmware_update_reboot_pending) = false;
                 id(backlight_paused) = true;
                 id(screensaver_display_off_active) = true;
                 id(manual_wake_ms) = 0;
-                if (scheduled_sleep) {
-                  id(screen_schedule_asleep) = true;
-                  id(backlight_manual_off) = false;
-                } else {
-                  id(screen_schedule_asleep) = false;
-                  id(backlight_manual_off) = true;
-                }
+                id(screen_schedule_asleep) = true;
+                id(backlight_manual_off) = false;
                 global_preferences->sync();
-                ESP_LOGI("firmware", "Preserved display sleep state after firmware update");
+                ESP_LOGI("firmware", "Preserved scheduled display sleep after firmware update");
             - script.execute: backlight_schedule_display_off
             - if:
                 condition:
@@ -325,12 +320,21 @@ select:
 # -----------------------------------------------------------------------------
 # Periodic update check (hourly / daily / weekly / monthly when auto-update on)
 # -----------------------------------------------------------------------------
+# The first check runs 2 min after boot (an interval without startup_delay
+# fires within 5 s, before Wi-Fi is up, and the check was skipped until the
+# next one 24 h later). A check that finds no network doesn't count: it is
+# tried again the next hour.
 interval:
   - interval: 1h
+    startup_delay: 2min
     then:
       - lambda: |-
           if (!id(auto_update_switch).state) return;
           if (id(firmware_source_url).empty()) return;
+          if (!network::is_connected()) {
+            ESP_LOGI("firmware", "No network; update check tried again in 1 h");
+            return;
+          }
           int counter = id(update_check_counter);
           std::string freq = id(update_frequency_select).current_option();
           int threshold = 24;
@@ -338,6 +342,7 @@ interval:
           else if (freq == "Weekly") threshold = 168;
           else if (freq == "Monthly") threshold = 720;
           if (counter % threshold == 0) {
+            ESP_LOGI("firmware", "Checking for a firmware update (%s)", freq.c_str());
             id(firmware_refresh_source).execute();
             id(firmware_update).update();
           }

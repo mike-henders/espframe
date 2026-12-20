@@ -1,6 +1,8 @@
 #pragma once
 #include "date_utils.h"
 #include "duration_helpers.h"
+#include "family_source.h"
+#include "photo_batch.h"
 #include "immich_helpers.h"
 #include "ntp_helpers.h"
 #include "sun_calc.h"
@@ -61,6 +63,9 @@ struct SlotMeta : PhotoMeta {
   // Runtime state for one slot in the 3-image ring buffer.
   std::string datetime, companion_url, pending_asset_id;
   bool ready = false, is_portrait = false;
+  // Date and place of the right-hand portrait of a pair (set with
+  // companion_url), so each half of the pair can show its own caption.
+  PhotoMeta companion;
 };
 
 struct DisplayMeta : PhotoMeta {
@@ -234,6 +239,20 @@ inline void copy_slot_to_display(const SlotMeta &slot, DisplayMeta &disp) {
 
 inline void copy_display_to_slot(const DisplayMeta &disp, SlotMeta &slot) {
   static_cast<PhotoMeta&>(slot) = static_cast<const PhotoMeta&>(disp);
+}
+
+inline PhotoMeta photo_meta_from_immich(const ImmichAssetMeta &src) {
+  PhotoMeta out;
+  out.asset_id = src.asset_id;
+  out.image_url = src.image_url;
+  out.date = src.date;
+  out.location = src.location;
+  out.person = src.person;
+  out.year = src.year;
+  out.month = src.month;
+  out.day = src.day;
+  out.zoom = src.zoom;
+  return out;
 }
 
 #include "slideshow_controller.h"
@@ -482,8 +501,19 @@ inline void fill_slot_from_immich_meta(const ImmichAssetMeta &tmp,
   meta->zoom = tmp.zoom;
   meta->datetime = tmp.datetime;
   meta->companion_url = "";
+  meta->companion = PhotoMeta{};
   meta->pending_asset_id = tmp.asset_id;
   meta->is_portrait = tmp.is_portrait;
+}
+
+// Takes the next photo from the batch into the slot. Returns its image URL,
+// or "" when the batch has no photo matching the orientation filter.
+inline std::string immich_batch_fill_slot(ImmichPhotoBatch &batch, const std::string &orientation,
+                                          int slot, SlotMeta &s0, SlotMeta &s1, SlotMeta &s2) {
+  ImmichBatchItem item;
+  if (!batch.pop(orientation, item)) return "";
+  fill_slot_from_immich_meta(item.meta, slot, s0, s1, s2);
+  return item.url;
 }
 
 inline std::string parse_immich_asset_and_fill_slot(const std::string &body,

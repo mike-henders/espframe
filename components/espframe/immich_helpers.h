@@ -296,12 +296,18 @@ inline std::string build_immich_date_filter_extra(const ImmichDateRange &range) 
   return extra;
 }
 
-inline std::string build_immich_companion_date_filter_extra(const std::string &day,
-                                                           const ImmichDateRange &range) {
-  std::string after = day + "T00:00:00.000Z";
-  std::string before = day + "T23:59:59.999Z";
+inline void immich_companion_day_bounds(const std::string &day, const ImmichDateRange &range,
+                                        std::string &after, std::string &before) {
+  after = day + "T00:00:00.000Z";
+  before = day + "T23:59:59.999Z";
   if (!range.from.empty() && range.from > day) after = range.from + "T00:00:00.000Z";
   if (!range.to.empty() && range.to < day) before = range.to + "T23:59:59.999Z";
+}
+
+inline std::string build_immich_companion_date_filter_extra(const std::string &day,
+                                                           const ImmichDateRange &range) {
+  std::string after, before;
+  immich_companion_day_bounds(day, range, after, before);
   return "\"takenAfter\":\"" + after + "\",\"takenBefore\":\"" + before + "\"";
 }
 
@@ -838,9 +844,11 @@ inline std::string pick_immich_timeline_asset_id(const std::string &body,
   return pick_immich_timeline_asset_id_from_candidates(candidates, orientation_filter);
 }
 
+// out_meta (optional) receives the partner's date and place.
 inline std::string find_immich_portrait_companion_url(const std::string &body,
                                                       const std::string &base_url,
-                                                      const std::string &primary_asset_id) {
+                                                      const std::string &primary_asset_id,
+                                                      ImmichAssetMeta *out_meta = nullptr) {
   auto doc = esphome::json::parse_json(body);
   if (doc.isNull() || !doc.is<JsonArray>()) return "";
 
@@ -866,6 +874,7 @@ inline std::string find_immich_portrait_companion_url(const std::string &body,
       std::swap(width, height);
 
     if (width <= 0 || height <= 0 || height <= width) continue;
+    if (out_meta != nullptr) parse_immich_asset_object(asset, base_url, out_meta);
     return immich_preview_url(base_url, asset_id, asset);
   }
 

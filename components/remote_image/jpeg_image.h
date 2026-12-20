@@ -41,6 +41,7 @@ class JpegDecoder : public ImageDecoder {
   bool scaling_ = false;
 
   static constexpr int SCANLINES_PER_CHUNK = 100;
+  static constexpr uint32_t CHUNK_BUDGET_MS = 50;
 };
 
 }  // namespace remote_image

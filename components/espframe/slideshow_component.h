@@ -419,6 +419,7 @@ class EspFrameSlideshow {
     meta.ready = false;
     meta.is_portrait = false;
     meta.companion_url = "";
+    meta.companion = PhotoMeta{};
     meta.datetime = "";
     copy_display_to_slot(current_display, meta);
     meta.pending_asset_id = current_display.asset_id;
@@ -439,6 +440,7 @@ class EspFrameSlideshow {
     portrait.right_requested = false;
     SlotMeta &meta = this->slot_mut_(companion_target_slot, slot0, slot1, slot2);
     meta.companion_url = "";
+    meta.companion = PhotoMeta{};
     if (companion_target_slot == active_slot) {
       portrait.no_companion_active = true;
       portrait.workflow_busy = false;
@@ -454,7 +456,8 @@ class EspFrameSlideshow {
                           int active_slot, SlotMeta &slot0, SlotMeta &slot1,
                           SlotMeta &slot2, int &portrait_preload_slot,
                           bool &portrait_preload_left_ready,
-                          bool &portrait_preload_right_ready) {
+                          bool &portrait_preload_right_ready,
+                          const PhotoMeta *companion_meta = nullptr) {
     if (companion_url.empty()) return false;
 
     portrait.no_companion_active = false;
@@ -462,6 +465,7 @@ class EspFrameSlideshow {
     portrait_companion_url = companion_url;
     SlotMeta &meta = this->slot_mut_(companion_target_slot, slot0, slot1, slot2);
     meta.companion_url = companion_url;
+    meta.companion = companion_meta != nullptr ? *companion_meta : PhotoMeta{};
 
     if (companion_target_slot == active_slot && !portrait.left_requested && !portrait.left_ready) {
       portrait.left_ready = false;
@@ -473,6 +477,11 @@ class EspFrameSlideshow {
     }
 
     if (companion_target_slot != active_slot) {
+      // While a preloaded pair is on screen, the preload images are what the
+      // screen shows: loading the next pair into them would replace the
+      // visible photos. The companion URL stays on the slot, so this portrait
+      // loads both halves (no new search) when its turn comes.
+      if (portrait.is_pair && portrait.using_preload) return true;
       portrait_preload_slot = companion_target_slot;
       portrait_preload_left_ready = false;
       portrait_preload_right_ready = false;

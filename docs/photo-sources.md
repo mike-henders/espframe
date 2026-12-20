@@ -10,7 +10,7 @@ Choose the **Source** in the device web UI at `http://<device-ip>/` under **Phot
 <!-- ESPFRAME:SETTINGS_TABLE source START -->
 | Setting | Default | Format | Description |
 |---------|---------|--------|-------------|
-| **Source** | All Photos | Select | Choose all photos, favorites, albums, people, tags, or Immich memories. |
+| **Source** | All Photos | Select | Choose all photos, favorites, albums, people, tags, Immich memories, or Family (your photos plus albums others share with you). |
 | **Album Order** | Random albums | Select | Choose whether multiple albums are sampled randomly or cycled in the order shown in the Albums list. |
 <!-- ESPFRAME:SETTINGS_TABLE source END -->
 
@@ -22,6 +22,7 @@ Choose the **Source** in the device web UI at `http://<device-ip>/` under **Phot
 | **Person** | One or more person UUIDs | Photos of specific people |
 | **Tag** | One or more tag UUIDs | Photos with specific Immich tags |
 | **Memories** | None | "On this day" from past years |
+| **Family** | Share albums with the frame's Immich user | Your photos plus albums others share with you |
 
 ---
 
@@ -68,6 +69,17 @@ Saving multiple IDs uses an HTTP POST body for the value, so the request stays w
 Shows "On this day" photos from past years, including two days before and two days after today's date; falls back to random if none. Set **Source** to **Memories**. No IDs needed. API key needs **memory.read**. Set **Timezone** (Clock) correctly so "today" matches.
 
 ---
+
+## Family
+
+Shows the frame's own Immich library plus every album other Immich users share with that user, chosen at random across all of them. Use it with a separate Immich user and API key for each frame: when someone shares a new album with that user, it appears on the frame within 10 minutes with nothing to set up on the frame. Unsharing an album takes it off the frame the same way.
+
+**Choose who to show on the frame.** Swipe down from the top of the screen, tap **Family**, and the **Show photos from** page lists **My photos** and everyone who shares an album with this user. Tap a name to turn it on or off, then tap **X**. Choices are saved on the frame; someone who shares for the first time starts out on. At least one must stay on. The swipe-down menu needs **Developer: Features** turned on (open the web UI with `?developer=experimental`).
+
+- **My photos** is the user's own library, including partners shown in their Immich timeline.
+- A person's albums are the albums they own and share with this user; photos others added to them count as theirs.
+- The API key needs `album.read` (already in the [recommended permissions](api-key.md)).
+- The choices are stored as **Photos: Family Hidden** (Immich user IDs, `me` for My photos), up to about six people turned off.
 
 ## Date Filtering
 
@@ -127,6 +139,8 @@ Use **Layout** to control how photos are chosen and fitted to the screen.
 <!-- ESPFRAME:SETTINGS_TABLE layout END -->
 
 Portrait pairing is disabled while the screen is in portrait rotation.
+
+A portrait is paired with another portrait taken on the same day when there is one. Otherwise, with **All Photos**, **Favorites** or **Family**, its partner is a portrait from the photos already fetched for the slideshow, which can be from any day. If there's no partner, the portrait is shown on its own. Each photo of a pair shows its own place and date at the bottom of its half, instead of under the clock.
 
 ---
 

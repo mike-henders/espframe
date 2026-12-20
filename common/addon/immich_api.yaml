@@ -8,8 +8,82 @@
 globals:
   - id: immich_request_state
     type: ImmichRequestState
+  # Family source: shared album list and who shares (family_source.h).
+  - id: immich_family
+    type: FamilySource
+  - id: immich_family_reloads
+    type: int
+    initial_value: '0'
+  # Batched random search (photo_batch.h): photos left from the last search,
+  # the body of the search about to be sent, and a photo served from the batch.
+  - id: immich_photo_batch
+    type: ImmichPhotoBatch
+  - id: immich_random_body
+    type: std::string
+  - id: immich_batch_url
+    type: std::string
+
+# Family source: reload the shared album list every 10 minutes so new albums
+# appear (and unshared ones go) without touching the frame.
+interval:
+  - interval: 60s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(photo_source_select).current_option() == "Family" &&
+                     !id(backlight_paused) &&
+                     id(immich_family).refresh_due(millis());
+          then:
+            - script.execute: immich_family_refresh_albums
 
 script:
+  - id: immich_family_refresh_albums
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: 'return id(immich_url).state.empty() || id(immich_api_key_text).state.empty();'
+          then:
+            - script.stop: immich_family_refresh_albums
+      - if:
+          condition:
+            not:
+              wifi.connected:
+          then:
+            - script.stop: immich_family_refresh_albums
+      - http_request.get:
+          id: http_req
+          url: !lambda 'return id(immich_url).state + "/api/albums?isOwned=false";'
+          capture_response: true
+          max_response_buffer_size: 96kB
+          request_headers:
+            Accept: application/json
+            x-api-key: !lambda 'return id(immich_api_key_text).state.c_str();'
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code == 200) {
+                    std::vector<FamilyAlbum> albums;
+                    if (family_parse_albums(body, albums)) {
+                      id(immich_family).set_albums(std::move(albums), millis());
+                      ESP_LOGI("immich", "Family: %s",
+                               id(immich_family).summary(id(immich_family_hidden).state).c_str());
+                      return;
+                    }
+                    ESP_LOGW("immich", "Family: album list unreadable (%u bytes); keeping the last one",
+                             (unsigned) body.size());
+                  } else {
+                    ESP_LOGW("immich", "Family: album list HTTP %d; keeping the last one", response->status_code);
+                  }
+                  id(immich_family).mark_fetch_failed(millis());
+          on_error:
+            then:
+              - lambda: |-
+                  ESP_LOGW("immich", "Family: album list request failed; keeping the last one");
+                  id(immich_family).mark_fetch_failed(millis());
+      - script.execute: family_people_menu_update
+
   - id: immich_register_fetch_failure
     mode: restart
     then:
@@ -33,6 +107,24 @@ script:
     mode: single
     then:
       - lambda: |-
+          // No portrait from the same day: take one from the current batch
+          // (already fetched, so no extra request or wait) before showing
+          // the portrait alone.
+          auto &st = id(espframe_core).slideshow().state();
+          ImmichBatchItem partner;
+          if (id(photo_source_select).current_option() != "Memories" &&
+              id(immich_photo_batch).take_portrait(id(photo_source_select).current_option(),
+                                                   st.portrait_primary_asset_id, partner)) {
+            ESP_LOGI("immich", "Partner for slot %d from the batch (%s)", st.companion_target_slot,
+                     partner.meta.date.c_str());
+            PhotoMeta partner_meta = photo_meta_from_immich(partner.meta);
+            id(espframe_core).slideshow().on_companion_found(
+              partner.url, st.portrait, st.portrait_companion_url, st.companion_target_slot,
+              st.active_slot, st.slot0, st.slot1, st.slot2, st.portrait_preload_slot,
+              st.portrait_preload_left_ready, st.portrait_preload_right_ready, &partner_meta);
+            id(espframe_slideshow_dispatch).execute();
+            return;
+          }
           id(espframe_core).slideshow().handle_companion_not_found(
             id(espframe_core).slideshow().state().portrait, id(espframe_core).slideshow().state().portrait_companion_url, id(espframe_core).slideshow().state().companion_target_slot,
             id(espframe_core).slideshow().state().active_slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2,
@@ -526,8 +618,35 @@ script:
                 level: DEBUG
                 tag: immich
                 format: "Fetch deferred (image download active)"
-            - script.execute: delayed_prefetch_chain
+            # The prefetch chain only runs once a photo is on screen. Right
+            # after a settings reset (every firmware update ends with one) no
+            # photo counts as shown yet, so it would never retry and the
+            # slideshow stayed on the old photo until a tap. Retry the
+            # first fetch directly instead.
+            - if:
+                condition:
+                  lambda: 'return !id(immich_fetch_started) || !id(espframe_core).slideshow().state().active_slot_displayed;'
+                then:
+                  - logger.log:
+                      level: INFO
+                      tag: immich
+                      format: "First fetch waiting for a download to finish; retrying in 2s"
+                  - script.execute: immich_retry_config_ready
+                else:
+                  - script.execute: delayed_prefetch_chain
             - script.stop: immich_fetch_into_slot
+      - if:
+          condition:
+            lambda: 'return id(photo_source_select).current_option() == "Family" && !id(immich_family).loaded();'
+          then:
+            - logger.log:
+                level: DEBUG
+                tag: immich
+                format: "Family: loading shared albums before the search"
+            # Wait here rather than have the reload start this script again:
+            # it is still running, so that start would be dropped.
+            - script.execute: immich_family_refresh_albums
+            - script.wait: immich_family_refresh_albums
       - lambda: 'mark_slot_fetch_in_flight(id(espframe_core).slideshow().state().target_slot, id(espframe_core).slideshow().state().slot_flags, millis());'
       - if:
           condition:
@@ -542,38 +661,93 @@ script:
           then:
             - script.execute: immich_fetch_metadata_into_slot
             - script.stop: immich_fetch_into_slot
+      # Build the search first, so a batch left from the same search can be
+      # used instead of asking Immich again.
+      - lambda: |-
+          auto now = id(sntp_time).now();
+          ImmichDateRange range = resolve_immich_date_filter(
+            id(immich_date_filter_enabled).state,
+            id(immich_date_filter_mode).current_option(),
+            (int) (id(immich_relative_amount).state + 0.5f),
+            id(immich_relative_unit).current_option(),
+            now.is_valid(), now.year, now.month, now.day_of_month,
+            id(immich_date_from).state, id(immich_date_to).state);
+          if (range.relative_skipped_for_invalid_time) {
+            ESP_LOGW("immich", "Relative date filter skipped because time is not valid");
+          }
+          const std::string source = id(photo_source_select).current_option();
+          int search_size = immich_source_uses_batch(source) ? IMMICH_BATCH_SIZE
+            : (id(photo_orientation_filter).current_option() == "Any" ? 1 : 10);
+          if (source == "Family") {
+            id(immich_random_body) = id(immich_family).search_body(
+              search_size, true,
+              range.from.empty() ? "" : range.from + "T00:00:00.000Z",
+              range.to.empty() ? "" : range.to + "T23:59:59.999Z",
+              id(immich_family_hidden).state);
+            return;
+          }
+          std::string extra = build_immich_date_filter_extra(range);
+          id(immich_random_body) = build_immich_search_body(search_size, true, id(photo_source_select).current_option(), id(immich_album_ids).state, id(immich_person_ids).state, id(immich_tag_ids).state, extra);
+      - lambda: |-
+          id(immich_batch_url).clear();
+          const std::string source = id(photo_source_select).current_option();
+          const std::string orientation = id(photo_orientation_filter).current_option();
+          if (!immich_source_uses_batch(source)) return;
+          if (!id(immich_photo_batch).has(immich_batch_key(id(immich_random_body), orientation))) return;
+          id(immich_batch_url) = immich_batch_fill_slot(
+            id(immich_photo_batch), orientation, id(espframe_core).slideshow().state().target_slot,
+            id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1,
+            id(espframe_core).slideshow().state().slot2);
+      - if:
+          condition:
+            lambda: 'return !id(immich_batch_url).empty();'
+          then:
+            - lambda: |-
+                id(immich_register_fetch_success).execute();
+                int slot = id(espframe_core).slideshow().state().target_slot;
+                auto &meta = get_slot(slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2);
+                ESP_LOGI("immich", "BATCH slot %d: %s | %s | %s | %s | portrait=%d (%u left)",
+                         slot, meta.asset_id.c_str(), meta.date.c_str(), meta.person.c_str(), meta.location.c_str(), meta.is_portrait,
+                         (unsigned) id(immich_photo_batch).size());
+                id(espframe_core).slideshow().clear_preload_for_slot(
+                  slot, id(espframe_core).slideshow().state().portrait_preload_slot, id(espframe_core).slideshow().state().portrait_preload_left_ready,
+                  id(espframe_core).slideshow().state().portrait_preload_right_ready, id(espframe_core).slideshow().state().preload_noncritical_in_flight,
+                  id(espframe_core).slideshow().state().noncritical_remote_updates_in_flight);
+                set_slot_image_url(slot, id(immich_batch_url), id(immich_img_0), id(immich_img_1), id(immich_img_2));
+            - lambda: |-
+                execute_deferred_slot_image_update(
+                  id(espframe_core).slideshow().state().target_slot, id(deferred_slot0_image_update),
+                  id(deferred_slot1_image_update), id(deferred_slot2_image_update));
+            - script.stop: immich_fetch_into_slot
       - http_request.post:
           id: http_req
           url: !lambda 'return id(immich_url).state + "/api/search/random";'
           capture_response: true
-          max_response_buffer_size: 24kB
+          max_response_buffer_size: 128kB
           request_headers:
             Content-Type: application/json
             Accept: application/json
             x-api-key: !lambda 'return id(immich_api_key_text).state.c_str();'
-          body: !lambda |-
-            auto now = id(sntp_time).now();
-            ImmichDateRange range = resolve_immich_date_filter(
-              id(immich_date_filter_enabled).state,
-              id(immich_date_filter_mode).current_option(),
-              (int) (id(immich_relative_amount).state + 0.5f),
-              id(immich_relative_unit).current_option(),
-              now.is_valid(), now.year, now.month, now.day_of_month,
-              id(immich_date_from).state, id(immich_date_to).state);
-            if (range.relative_skipped_for_invalid_time) {
-              ESP_LOGW("immich", "Relative date filter skipped because time is not valid");
-            }
-            std::string extra = build_immich_date_filter_extra(range);
-            int search_size = id(photo_orientation_filter).current_option() == "Any" ? 1 : 10;
-            return build_immich_search_body(search_size, true, id(photo_source_select).current_option(), id(immich_album_ids).state, id(immich_person_ids).state, id(immich_tag_ids).state, extra);
+          body: !lambda 'return id(immich_random_body);'
           on_response:
             then:
               - lambda: |-
                   if (response->status_code != 200) {
                     int code = response->status_code;
                     ESP_LOGW("immich", "HTTP %d from Immich", code);
-                    id(immich_request_state).note_http_failure(code, millis());
                     clear_slot_fetch_in_flight(id(espframe_core).slideshow().state().target_slot, id(espframe_core).slideshow().state().slot_flags);
+                    // Family: Immich refuses the whole search (400) when an
+                    // album in it is no longer shared. Reload the album list
+                    // and search again, once; a second 400 is a real error.
+                    if (code == 400 && id(photo_source_select).current_option() == "Family" &&
+                        id(immich_family_reloads) < 1) {
+                      id(immich_family_reloads)++;
+                      ESP_LOGW("immich", "Family: search refused; reloading the shared album list");
+                      id(immich_family).invalidate();
+                      id(immich_fetch_retry).execute();  // reloads first: not loaded
+                      return;
+                    }
+                    id(immich_request_state).note_http_failure(code, millis());
                     if (is_http_auth_error(code)) {
                       lv_label_set_text(id(connection_failed_title), "Invalid API Key");
                       lv_label_set_text(id(connection_failed_subtitle), "Check your Immich API key in\nthe espframe settings.");
@@ -593,10 +767,23 @@ script:
                     id(immich_register_fetch_failure).execute();
                     return;
                   }
+                  id(immich_family_reloads) = 0;
                   std::string orientation = id(photo_orientation_filter).current_option();
-                  std::string img_url = parse_immich_asset_and_fill_slot(
-                    body, id(immich_url).state, id(espframe_core).slideshow().state().target_slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2,
-                    orientation);
+                  std::string img_url;
+                  if (immich_source_uses_batch(id(photo_source_select).current_option())) {
+                    auto items = parse_immich_asset_batch(body, id(immich_url).state);
+                    ESP_LOGI("immich", "Search returned %u photos (%u bytes)", (unsigned) items.size(), (unsigned) body.size());
+                    id(immich_photo_batch).set(immich_batch_key(id(immich_random_body), orientation), std::move(items),
+                                               id(photo_source_select).current_option());
+                    img_url = immich_batch_fill_slot(
+                      id(immich_photo_batch), orientation, id(espframe_core).slideshow().state().target_slot,
+                      id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1,
+                      id(espframe_core).slideshow().state().slot2);
+                  } else {
+                    img_url = parse_immich_asset_and_fill_slot(
+                      body, id(immich_url).state, id(espframe_core).slideshow().state().target_slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2,
+                      orientation);
+                  }
                   if (img_url.empty()) {
                     clear_slot_fetch_in_flight(id(espframe_core).slideshow().state().target_slot, id(espframe_core).slideshow().state().slot_flags);
                     if (orientation != "Any" && id(immich_request_state).retry_available(MAX_ERROR_RETRIES)) {
@@ -747,6 +934,11 @@ script:
               ESP_LOGW("immich", "Relative date filter skipped for companion search because time is not valid");
             }
             std::string extra = build_immich_companion_date_filter_extra(day, range);
+            if (id(photo_source_select).current_option() == "Family") {
+              std::string after, before;
+              immich_companion_day_bounds(day, range, after, before);
+              return id(immich_family).search_body(5, false, after, before, id(immich_family_hidden).state);
+            }
             return build_immich_search_body(5, false, id(photo_source_select).current_option(), id(immich_album_ids).state, id(immich_person_ids).state, id(immich_tag_ids).state, extra);
           on_response:
             then:
@@ -758,8 +950,11 @@ script:
                     id(handle_companion_not_found).execute();
                     return;
                   }
+                  ImmichAssetMeta companion_asset;
                   std::string companion_url = find_immich_portrait_companion_url(
-                    body, id(immich_url).state, id(espframe_core).slideshow().state().portrait_primary_asset_id);
+                    body, id(immich_url).state, id(espframe_core).slideshow().state().portrait_primary_asset_id,
+                    &companion_asset);
+                  PhotoMeta companion_meta = photo_meta_from_immich(companion_asset);
 
                   if (companion_url.empty()) {
                     ESP_LOGI("immich", "NO COMPANION found for slot %d", id(espframe_core).slideshow().state().companion_target_slot);
@@ -770,7 +965,7 @@ script:
                     companion_url, id(espframe_core).slideshow().state().portrait, id(espframe_core).slideshow().state().portrait_companion_url,
                     id(espframe_core).slideshow().state().companion_target_slot, id(espframe_core).slideshow().state().active_slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2,
                     id(espframe_core).slideshow().state().portrait_preload_slot, id(espframe_core).slideshow().state().portrait_preload_left_ready,
-                    id(espframe_core).slideshow().state().portrait_preload_right_ready);
+                    id(espframe_core).slideshow().state().portrait_preload_right_ready, &companion_meta);
                   id(espframe_slideshow_dispatch).execute();
           on_error:
             then:

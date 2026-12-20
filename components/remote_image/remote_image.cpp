@@ -431,6 +431,10 @@ void OnlineImage::loop() {
       this->download_buffer_.read(fed);
       made_progress = true;
     }
+    // A JPEG decodes in many short calls that consume no input until the
+    // last one; decoded rows are progress too, or a slow decode of a cached
+    // file (all bytes read, ~10 s of decoding) could be failed as a stall.
+    if (this->decoder_->take_decode_progress()) made_progress = true;
   }
   if (made_progress) {
     this->last_progress_millis_ = millis();

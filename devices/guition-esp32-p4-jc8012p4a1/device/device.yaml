@@ -23,6 +23,13 @@ esp32:
       CONFIG_HTTPD_MAX_REQ_HDR_LEN: "8192"
       CONFIG_HTTPD_MAX_URI_LEN: "128"
       CONFIG_ESP_TASK_WDT_TIMEOUT_S: "30"
+      # HTTPS to a remote Immich failed on most photo downloads: the TLS
+      # handshake could not get internal DMA-capable memory for the hardware
+      # AES engine ("esp-aes: Failed to allocate memory ...",
+      # mbedtls_ssl_handshake -0x0001) while 28 MB of PSRAM sat free. TLS
+      # buffers go to PSRAM and AES runs in software (no DMA memory needed).
+      CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC: "y"
+      CONFIG_MBEDTLS_HARDWARE_AES: "n"
     advanced:
       enable_idf_experimental_features: true
 
@@ -222,7 +229,7 @@ touchscreen:
           const auto &touch = touches.front();
           // Touch points are in the panel's native frame; rotate them the
           // same way ESPHome's LVGL input device does, so these hit tests
-          // agree with what LVGL widgets and the double-tap halves see in
+          // agree with what LVGL widgets and the tap thirds see in
           // every screen rotation.
           auto map_visible = [](int x, int y, int &screen_x, int &screen_y) {
             int32_t rx = x, ry = y;
@@ -242,6 +249,24 @@ touchscreen:
             auto hit = [&](lv_obj_t *obj) -> bool {
               return hit_at(obj, mapped_x, mapped_y);
             };
+            if (id(family_people_open)) {
+              if (hit(id(family_people_close_label))) {
+                id(photo_source_menu_touch_handled) = true;
+                id(close_family_people_menu).execute();
+                return;
+              }
+              lv_obj_t *rows[] = {id(family_person_row_0), id(family_person_row_1), id(family_person_row_2),
+                                  id(family_person_row_3), id(family_person_row_4), id(family_person_row_5),
+                                  id(family_person_row_6), id(family_person_row_7)};
+              for (int i = 0; i < 8; i++) {
+                if (lv_obj_has_flag(rows[i], LV_OBJ_FLAG_HIDDEN) || !hit(rows[i])) continue;
+                id(photo_source_menu_touch_handled) = true;
+                id(family_people_toggle_index) = i;
+                id(toggle_family_person).execute();
+                return;
+              }
+              return;
+            }
             if (hit(id(photo_source_menu_close_label))) {
               id(photo_source_menu_touch_handled) = true;
               id(close_photo_source_menu).execute();
@@ -259,6 +284,8 @@ touchscreen:
               id(photo_source_menu_selection_index) = 4;
             } else if (hit(id(photo_source_memories_row))) {
               id(photo_source_menu_selection_index) = 5;
+            } else if (hit(id(photo_source_family_row))) {
+              id(photo_source_menu_selection_index) = 6;
             } else {
               return;
             }
@@ -279,3 +306,19 @@ touchscreen:
     on_release:
       - lambda: |-
           id(photo_source_swipe_triggered) = false; id(photo_source_menu_touch_handled) = false;
+
+# Memory log, once a minute: internal RAM (Wi-Fi link buffers, TLS, JPEG
+# decoder state) is the scarce kind on this board. A frame crashed with
+# "hosted_memcpy: dest is NULL" (an ESP-Hosted allocation failing); this shows
+# whether internal memory runs low or leaks over time.
+interval:
+  - interval: 60s
+    then:
+      - lambda: |-
+          ESP_LOGI("memory", "internal free %u, largest %u, min ever %u | DMA free %u, largest %u | PSRAM free %u",
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

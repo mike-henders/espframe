@@ -102,6 +102,16 @@ class ImageDecoder {
 
   bool is_finished() const { return this->decoded_bytes_ == this->download_size_; }
 
+  // True once per call batch in which the decoder produced output without
+  // consuming input (a chunked JPEG decode of a fully buffered file). Counts
+  // as progress for the download stall check.
+  bool take_decode_progress() {
+    bool p = this->decode_progress_;
+    this->decode_progress_ = false;
+    return p;
+  }
+  bool decode_progress_ = false;
+
   /**
    * @brief Fill skipped destination rows that occur when y_scale_ > 1.0
    * (upscaling). Copies the row at src_row_y to all rows in [gap_start, gap_end).

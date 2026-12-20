@@ -37,8 +37,8 @@ Under **Settings → Devices & Services → ESPHome** (device page):
 | **Photos: Display Mode** | Select | Fill crops to cover the screen; Fit letterboxes without cropping |
 | **Photos: Slideshow Interval** | Select | 10s–10min between photos |
 | **Photos: Portrait Pairing** | Switch | Pair compatible portrait photos side-by-side |
-| **Photos: Next** | Button | Shows the next photo, like a double tap on the right half of the screen |
-| **Photos: Previous** | Button | Goes back one photo, like a double tap on the left half of the screen |
+| **Photos: Next** | Button | Shows the next photo, like a tap on the right third of the screen |
+| **Photos: Previous** | Button | Goes back one photo, like a tap on the left third of the screen |
 | **Screen: Connection Timeout** | Select | 30s–30min before showing connection-failed screen |
 | **Screen: Rotation** | Select | LVGL screen rotation: 0, 90, 180 or 270 degrees (90 and 270 are a quarter turn; portrait on the 10") |
 | **Screen: Backlight** | Light | On/off and brightness (0–100%). Turning it off puts the frame to sleep; turning it on wakes manual sleep unless scheduled off-hours are active. |

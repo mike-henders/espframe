@@ -42,7 +42,8 @@ def check_touch_controls_metadata(product: dict, errors: list[str]) -> None:
     for needle in (
         "slideshow_on_press",
         "slideshow_on_short_click",
-        "last_short_tap_ms",
+        "tap_action(",
+        "show_tap_arrow",
         "immich_advance_forward",
         "show_ip_overlay",
         "immich_show_previous",

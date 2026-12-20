@@ -219,9 +219,18 @@ text_sensor:
 
 script:
   # Preserve an already-asleep schedule state across normal reboots while keeping LVGL active.
+  # A restart (power cut, update, reboot) never leaves the screen dark unless
+  # the night schedule says so. A manual sleep used to be restored from flash,
+  # so a frame could come back black after a restart until someone touched it.
   - id: screen_schedule_boot_guard
     mode: restart
     then:
+      - lambda: |-
+          if (id(backlight_manual_off)) {
+            ESP_LOGI("backlight", "Boot: clearing manual sleep saved before the restart");
+            id(backlight_manual_off) = false;
+            global_preferences->sync();
+          }
       - if:
           condition:
             lambda: 'return id(schedule_enabled).state && id(screen_schedule_asleep);'
@@ -245,27 +254,12 @@ script:
             - script.execute: backlight_schedule_display_off
             - script.execute: screen_schedule_boot_recover
           else:
-            - if:
-                condition:
-                  lambda: 'return id(backlight_manual_off);'
-                then:
-                  - globals.set:
-                      id: backlight_paused
-                      value: 'true'
-                  - globals.set:
-                      id: screensaver_display_off_active
-                      value: 'true'
-                  - globals.set:
-                      id: screen_schedule_asleep
-                      value: 'false'
-                  - globals.set:
-                      id: manual_wake_ms
-                      value: '0'
-                  - script.execute: backlight_schedule_display_off
-                else:
-                  - globals.set:
-                      id: screen_schedule_asleep
-                      value: 'false'
+            - globals.set:
+                id: screen_schedule_asleep
+                value: 'false'
+            # The backlight light restores its own saved on/off state, which
+            # can still be "off" from before the restart: turn it on.
+            - script.execute: backlight_apply_brightness
 
   # Re-check the schedule soon after boot. OTA and power-on boots can start
   # before SNTP has a valid clock, so these checks apply the schedule as soon
@@ -555,11 +549,38 @@ script:
     mode: restart
     then:
       - delay: 3s
-      - logger.log:
-          level: INFO
-          tag: backlight
-          format: "Manual off via 3s hold"
-      - script.execute: screen_schedule_manual_sleep
+      # Act only if a finger is still down. LVGL can lose the release (a
+      # quick tap during a photo-decode stall), which left this timer running
+      # and put the screen to sleep after an ordinary tap.
+      #
+      # Loading a photo blocks the main loop for ~2 s at a time. When the
+      # 3 s ran out during such a stall, this check ran before the touchscreen
+      # and LVGL had read the lift, saw the stale "pressed" state and put the
+      # screen to sleep after a tap. These two short delays let at least two
+      # more loop passes read the touch first; a lift found then stops this
+      # script (on_release) before the check.
+      - delay: 50ms
+      - delay: 50ms
+      - if:
+          condition:
+            lambda: |-
+              for (lv_indev_t *indev = lv_indev_get_next(nullptr); indev != nullptr;
+                   indev = lv_indev_get_next(indev)) {
+                if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER &&
+                    lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED) return true;
+              }
+              return false;
+          then:
+            - logger.log:
+                level: INFO
+                tag: backlight
+                format: "Manual off via 3s hold"
+            - script.execute: screen_schedule_manual_sleep
+          else:
+            - logger.log:
+                level: INFO
+                tag: backlight
+                format: "3s hold timer ended with no finger down; staying on"
 
   # Wake from manual or scheduled display-off.
   - id: backlight_wake
