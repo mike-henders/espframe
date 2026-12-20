@@ -178,6 +178,49 @@ void ImageDecoder::draw_rgb888_scaled(int src_y, int src_w, const uint8_t *rgb88
   }
 }
 
+// The firmware is built for size (-Os); this loop converts ~1 million pixels
+// per photo, so build it for speed.
+__attribute__((optimize("O2"))) void ImageDecoder::draw_yuv444_frame(const uint8_t *src, int src_stride, int src_h, int y_idx, int cb_idx,
+                                     int cr_idx) {
+  int buf_w = this->image_->buffer_width_;
+  int buf_h = this->image_->buffer_height_;
+  int bpp_bytes = this->image_->get_bpp() / 8;
+  bool big_endian = this->image_->is_big_endian();
+  int dst_x_start = std::max(0, this->x_offset_);
+  int dst_x_end = std::min(this->x_offset_ + this->scaled_width_, buf_w);
+  int dst_y_start = std::max(0, this->y_offset_);
+  int dst_y_end = std::min(this->y_offset_ + this->scaled_height_, buf_h);
+  double inv_y = (this->y_scale_ > 0) ? 1.0 / this->y_scale_ : 1.0;
+  for (int dy = dst_y_start; dy < dst_y_end; dy++) {
+    int sy = std::min(static_cast<int>((dy - this->y_offset_) * inv_y), src_h - 1);
+    const uint8_t *srow = src + static_cast<size_t>(sy) * src_stride * 3;
+    uint8_t *drow = this->image_->buffer_ + this->image_->get_position_(0, dy);
+    for (int dx = dst_x_start; dx < dst_x_end; dx++) {
+      const uint8_t *p = srow + this->src_x_lut_[dx - this->x_offset_] * 3;
+      // JFIF (full-range BT.601), 16.16 fixed point as in libjpeg's jdcolor.c.
+      int y = p[y_idx];
+      int cb = p[cb_idx] - 128;
+      int cr = p[cr_idx] - 128;
+      int r = y + ((91881 * cr + 32768) >> 16);
+      int g = y - ((22554 * cb + 46802 * cr - 32768) >> 16);
+      int b = y + ((116130 * cb + 32768) >> 16);
+      r = r < 0 ? 0 : (r > 255 ? 255 : r);
+      g = g < 0 ? 0 : (g > 255 ? 255 : g);
+      b = b < 0 ? 0 : (b > 255 ? 255 : b);
+      uint16_t c = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+      uint8_t *d = drow + dx * bpp_bytes;
+      if (big_endian) {
+        d[0] = c >> 8;
+        d[1] = c & 0xFF;
+      } else {
+        d[0] = c & 0xFF;
+        d[1] = c >> 8;
+      }
+      if (bpp_bytes > 2) d[2] = 0xFF;
+    }
+  }
+}
+
 void ImageDecoder::fill_row_gap(int gap_start, int gap_end, int src_row_y) {
   int buf_h = this->image_->buffer_height_;
   int buf_w = this->image_->buffer_width_;

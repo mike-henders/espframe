@@ -8,6 +8,12 @@
 
 #include "remote_image.h"
 
+#include "soc/soc_caps.h"
+#if SOC_JPEG_DECODE_SUPPORTED
+#include "driver/jpeg_decode.h"
+#include "esp_heap_caps.h"
+#endif
+
 // JPEG decoding is handled as a two-stage process: first collect the full file
 // into the download buffer because libjpeg-turbo expects seekable memory, then
 // decompress scanlines in small chunks so ESPHome's main loop can keep running.
@@ -39,6 +45,140 @@ void JpegDecoder::cleanup_() {
   this->phase_ = WAITING;
 }
 
+#if SOC_JPEG_DECODE_SUPPORTED
+// Finds the frame header. Returns false unless it is baseline (SOF0) with a
+// layout the hardware decodes to RGB: 3 components, luma sampled 1x1, 2x1 or
+// 2x2 and chroma 1x1. Progressive, grayscale, CMYK and the rest use libjpeg.
+static bool hw_jpeg_supported(const uint8_t *data, size_t size, int *width, int *height, int *mcu_w, int *mcu_h) {
+  if (size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false;
+  size_t pos = 2;
+  while (pos + 4 <= size) {
+    if (data[pos] != 0xFF) return false;
+    uint8_t marker = data[pos + 1];
+    if (marker == 0xFF) {  // fill byte
+      pos++;
+      continue;
+    }
+    size_t len = (static_cast<size_t>(data[pos + 2]) << 8) | data[pos + 3];
+    if (len < 2 || pos + 2 + len > size) return false;
+    const uint8_t *seg = data + pos + 4;
+    if (marker == 0xC0) {
+      if (len < 8 + 3 * 3) return false;
+      *height = (seg[1] << 8) | seg[2];
+      *width = (seg[3] << 8) | seg[4];
+      int nf = seg[5];
+      if (nf != 3 || *width <= 0 || *height <= 0) return false;
+      uint8_t y_samp = seg[7];
+      if (y_samp != 0x11 && y_samp != 0x21 && y_samp != 0x22) return false;
+      // The decoder pads the output to whole MCUs: 8 pixels per sampling unit.
+      *mcu_w = 8 * (y_samp >> 4);
+      *mcu_h = 8 * (y_samp & 0x0F);
+      return seg[10] == 0x11 && seg[13] == 0x11;
+    }
+    if ((marker >= 0xC1 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) ||
+        marker == 0xDA) {
+      return false;  // another frame type, or scan data before any SOF
+    }
+    pos += 2 + len;
+  }
+  return false;
+}
+
+// Byte order of a YUV444 pixel from the hardware decoder: Cr, Cb, Y (checked
+// against a reference decode of the same files).
+static constexpr int HW_Y = 2, HW_CB = 1, HW_CR = 0;
+
+static jpeg_decoder_handle_t s_hw_decoder = nullptr;
+static bool s_hw_unavailable = false;
+// The output buffer (~9.5 MB for a 2160x1440 preview) is kept between photos:
+// allocated per photo, PSRAM fragmentation sometimes left no block that big.
+static uint8_t *s_hw_out = nullptr;
+static size_t s_hw_out_cap = 0;
+
+static uint8_t *hw_output_buffer(size_t need) {
+  if (s_hw_out != nullptr && s_hw_out_cap >= need) return s_hw_out;
+  if (s_hw_out != nullptr) {
+    heap_caps_free(s_hw_out);
+    s_hw_out = nullptr;
+    s_hw_out_cap = 0;
+  }
+  jpeg_decode_memory_alloc_cfg_t mem_cfg = {};
+  mem_cfg.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
+  size_t cap = 0;
+  auto *buf = static_cast<uint8_t *>(jpeg_alloc_decoder_mem(need, &mem_cfg, &cap));
+  if (buf == nullptr) return nullptr;
+  s_hw_out = buf;
+  s_hw_out_cap = cap;
+  return buf;
+}
+
+int JpegDecoder::decode_hw_(uint8_t *buffer, size_t size) {
+  if (s_hw_unavailable || this->image_->image_type() != image::ImageType::IMAGE_TYPE_RGB565) return 0;
+  int src_w = 0, src_h = 0, mcu_w = 8, mcu_h = 8;
+  if (!hw_jpeg_supported(buffer, size, &src_w, &src_h, &mcu_w, &mcu_h)) {
+    ESP_LOGD(TAG, "Hardware decoder can't take this JPEG; using software");
+    return 0;
+  }
+  if (s_hw_decoder == nullptr) {
+    jpeg_decode_engine_cfg_t eng_cfg = {};
+    eng_cfg.intr_priority = 0;
+    eng_cfg.timeout_ms = 2000;
+    if (jpeg_new_decoder_engine(&eng_cfg, &s_hw_decoder) != ESP_OK) {
+      ESP_LOGW(TAG, "Hardware JPEG decoder unavailable; using software");
+      s_hw_decoder = nullptr;
+      s_hw_unavailable = true;
+      return 0;
+    }
+  }
+  // The decoder pads each dimension up to whole MCUs; the padded width is the
+  // row stride of its output (8 for 4:4:4, 16 for 4:2:2/4:2:0 horizontally).
+  const int stride = (src_w + mcu_w - 1) / mcu_w * mcu_w;
+  const int rows = (src_h + mcu_h - 1) / mcu_h * mcu_h;
+  // Sized with 16-pixel padding in both orientations, so a later portrait or
+  // landscape of the same size reuses the buffer.
+  const size_t side = (std::max(src_w, src_h) + 15) & ~15, other = (std::min(src_w, src_h) + 15) & ~15;
+  uint8_t *out = hw_output_buffer(side * other * 3);
+  if (out == nullptr) {
+    ESP_LOGW(TAG, "No memory for a %dx%d hardware decode (largest PSRAM block %u); using software", src_w, src_h,
+             (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    return 0;
+  }
+  // This photo's size rounded up to 16x16 pixels (a multiple of 768 bytes, so
+  // cache-line aligned): the driver syncs the cache over the size given.
+  const size_t out_cap = static_cast<size_t>((src_w + 15) & ~15) * ((src_h + 15) & ~15) * 3;
+  const uint32_t t0 = millis();
+  jpeg_decode_cfg_t cfg = {};
+  // YUV 4:4:4, not RGB: the hardware's YUV-to-RGB step uses the limited-range
+  // (video) matrix, which crushes blacks and clips highlights in JPEG photos,
+  // whose YCbCr is full range. draw_yuv444_frame converts with JFIF's.
+  cfg.output_format = JPEG_DECODE_OUT_FORMAT_YUV444;
+  cfg.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_BGR;
+  cfg.conv_std = JPEG_YUV_RGB_CONV_STD_BT601;
+  uint32_t out_size = 0;
+  esp_err_t err = jpeg_decoder_process(s_hw_decoder, &cfg, buffer, size, out, out_cap, &out_size);
+  const uint32_t t1 = millis();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Hardware decode of %dx%d failed (%s); using software", src_w, src_h, esp_err_to_name(err));
+    return 0;
+  }
+  if (out_size != static_cast<uint32_t>(stride) * rows * 3) {
+    ESP_LOGW(TAG, "Hardware decode of %dx%d gave %u bytes, expected %dx%d; using software", src_w, src_h,
+             (unsigned) out_size, stride, rows);
+    return 0;
+  }
+  if (!this->set_size(src_w, src_h)) {
+    return DECODE_ERROR_OUT_OF_MEMORY;
+  }
+  this->draw_yuv444_frame(out, stride, src_h, HW_Y, HW_CB, HW_CR);
+  const uint32_t t2 = millis();
+  ESP_LOGD(TAG, "Hardware decoded %dx%d in %ums, scaled in %ums", src_w, src_h, (unsigned) (t1 - t0),
+           (unsigned) (t2 - t1));
+  return static_cast<int>(size);
+}
+#else
+int JpegDecoder::decode_hw_(uint8_t *buffer, size_t size) { return 0; }
+#endif
+
 int JpegDecoder::prepare(size_t download_size) {
   ImageDecoder::prepare(download_size);
   auto size = this->image_->resize_download_buffer(download_size);
@@ -58,6 +198,18 @@ int HOT JpegDecoder::decode(uint8_t *buffer, size_t size) {
     if (size < this->download_size_) {
       ESP_LOGV(TAG, "Download not complete. Size: %zu/%zu", size, this->download_size_);
       return 0;
+    }
+
+    if (!this->hw_tried_) {
+      this->hw_tried_ = true;
+      int hw = this->decode_hw_(buffer, size);
+      if (hw != 0) {
+        if (hw > 0) {
+          this->phase_ = FINISHED;
+          this->decoded_bytes_ = size;
+        }
+        return hw;
+      }
     }
 
     this->cinfo_ = new jpeg_decompress_struct();

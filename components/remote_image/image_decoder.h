@@ -100,6 +100,20 @@ class ImageDecoder {
    */
   void draw_rgb888_scaled(int src_y, int src_w, const uint8_t *rgb888, bool big_endian);
 
+  /**
+   * @brief Scale a whole decoded full-range (JFIF) YCbCr 4:4:4 frame into the
+   * image buffer (fit/fill, nearest neighbour), converting to RGB only the
+   * pixels that land in it. Used by the hardware JPEG decoder, which decodes
+   * the full frame.
+   *
+   * @param src Pixels, 3 bytes each, row stride src_stride pixels (the
+   *            decoder pads rows to whole MCUs).
+   * @param src_h Number of valid source rows.
+   *
+   * @param y_idx, cb_idx, cr_idx Byte offsets of Y, Cb and Cr within a pixel.
+   */
+  void draw_yuv444_frame(const uint8_t *src, int src_stride, int src_h, int y_idx, int cb_idx, int cr_idx);
+
   bool is_finished() const { return this->decoded_bytes_ == this->download_size_; }
 
   // True once per call batch in which the decoder produced output without

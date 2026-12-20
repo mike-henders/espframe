@@ -27,6 +27,10 @@ class JpegDecoder : public ImageDecoder {
   enum Phase { WAITING, DECOMPRESSING, FINISHED };
 
   void cleanup_();
+  // Hardware JPEG decoder (ESP32-P4). Returns the bytes consumed on success,
+  // 0 to fall back to libjpeg (unsupported JPEG, no memory, driver error).
+  int decode_hw_(uint8_t *buffer, size_t size);
+  bool hw_tried_ = false;
 
   Phase phase_ = WAITING;
   jpeg_decompress_struct *cinfo_ = nullptr;
