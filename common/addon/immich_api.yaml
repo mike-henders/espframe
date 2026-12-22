@@ -115,8 +115,6 @@ script:
           if (id(photo_source_select).current_option() != "Memories" &&
               id(immich_photo_batch).take_portrait(id(photo_source_select).current_option(),
                                                    st.portrait_primary_asset_id, partner)) {
-            ESP_LOGI("immich", "Partner for slot %d from the batch (%s)", st.companion_target_slot,
-                     partner.meta.date.c_str());
             PhotoMeta partner_meta = photo_meta_from_immich(partner.meta);
             id(espframe_core).slideshow().on_companion_found(
               partner.url, st.portrait, st.portrait_companion_url, st.companion_target_slot,
@@ -705,10 +703,6 @@ script:
             - lambda: |-
                 id(immich_register_fetch_success).execute();
                 int slot = id(espframe_core).slideshow().state().target_slot;
-                auto &meta = get_slot(slot, id(espframe_core).slideshow().state().slot0, id(espframe_core).slideshow().state().slot1, id(espframe_core).slideshow().state().slot2);
-                ESP_LOGI("immich", "BATCH slot %d: %s | %s | %s | %s | portrait=%d (%u left)",
-                         slot, meta.asset_id.c_str(), meta.date.c_str(), meta.person.c_str(), meta.location.c_str(), meta.is_portrait,
-                         (unsigned) id(immich_photo_batch).size());
                 id(espframe_core).slideshow().clear_preload_for_slot(
                   slot, id(espframe_core).slideshow().state().portrait_preload_slot, id(espframe_core).slideshow().state().portrait_preload_left_ready,
                   id(espframe_core).slideshow().state().portrait_preload_right_ready, id(espframe_core).slideshow().state().preload_noncritical_in_flight,
@@ -772,7 +766,6 @@ script:
                   std::string img_url;
                   if (immich_source_uses_batch(id(photo_source_select).current_option())) {
                     auto items = parse_immich_asset_batch(body, id(immich_url).state);
-                    ESP_LOGI("immich", "Search returned %u photos (%u bytes)", (unsigned) items.size(), (unsigned) body.size());
                     id(immich_photo_batch).set(immich_batch_key(id(immich_random_body), orientation), std::move(items),
                                                id(photo_source_select).current_option());
                     img_url = immich_batch_fill_slot(

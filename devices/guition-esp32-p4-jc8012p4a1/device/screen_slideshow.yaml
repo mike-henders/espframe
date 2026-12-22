@@ -1198,36 +1198,6 @@ select:
 interval:
   - interval: ${slideshow_check_interval}
     then:
-      # Overdue watchdog: a photo more than a minute late means a busy flag
-      # is holding the timer. Log the state (once per overdue spell) so the
-      # flag can be identified.
-      - lambda: |-
-          static bool overdue_logged = false;
-          static uint32_t not_started_since = 0;
-          if (id(backlight_paused) || id(photo_source_menu_open)) { not_started_since = 0; return; }
-          if (!id(immich_fetch_started)) {
-            if (not_started_since == 0) not_started_since = millis() | 1;
-            if (!overdue_logged && millis() - not_started_since > 120000) {
-              overdue_logged = true;
-              ESP_LOGW("immich", "OVERDUE: no photo fetched for 2 min (fetch not started)");
-              id(espframe_core).slideshow().state().diagnostic_reason = "fetch not started";
-              id(log_immich_diag).execute();
-            }
-            return;
-          }
-          not_started_since = 0;
-          auto &st = id(espframe_core).slideshow().state();
-          uint32_t late_ms = millis() - st.last_advance_ms;
-          if (late_ms < (uint32_t) id(slideshow_interval_sec) * 1000 + 60000) { overdue_logged = false; return; }
-          if (overdue_logged) return;
-          overdue_logged = true;
-          ESP_LOGW("immich", "OVERDUE %us: img0=%d img1=%d img2=%d pl=%d pr=%d ppl=%d ppr=%d",
-                   (unsigned) (late_ms / 1000),
-                   id(immich_img_0).is_downloading(), id(immich_img_1).is_downloading(), id(immich_img_2).is_downloading(),
-                   id(immich_portrait_left).is_downloading(), id(immich_portrait_right).is_downloading(),
-                   id(immich_portrait_preload_left).is_downloading(), id(immich_portrait_preload_right).is_downloading());
-          st.diagnostic_reason = "slideshow overdue";
-          id(log_immich_diag).execute();
       - if:
           condition:
             lambda: |-
